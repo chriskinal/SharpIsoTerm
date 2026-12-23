@@ -547,7 +547,9 @@ int main(int argc, char** argv) {
             }
         }
         for (size_t i = 0; i < channels.size(); ++i)
-            if (pfds[1 + i].revents & POLLIN) channels[i].read(gateway);
+            // POLLERR too: a socket error (ENETDOWN after the interface went down and up) is
+            // reported until a read takes it, and poll returns at once while it is pending.
+            if (pfds[1 + i].revents & (POLLIN | POLLERR | POLLHUP)) channels[i].read(gateway);
 
         const size_t base = 1 + channels.size();
         for (size_t i = 0; i < ids.size(); ++i) {

@@ -15,6 +15,7 @@ run it here too. MIT.
 Needs root for "ip link" (the down and up, and the missing interface). Uses port 12323.
 """
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -173,6 +174,13 @@ def main():
         ip("set", "vcan1", "up")
         ms = c.messages(1.3)
         check("vcan1 up: STATUS active again", [b[1] for t, b in ms if t == STATUS and b[0] == 0][-1:] == [0])
+        # After the down and up the CAN socket holds an error (ENETDOWN) until it is read; poll
+        # returns at once while it is pending, so a loop that misses it spins (issue: a whole core).
+        ticks = lambda: sum(int(x) for x in open(f"/proc/{proc.pid}/stat").read().rsplit(")", 1)[1].split()[11:13])
+        t0 = ticks()
+        c.messages(1.0)
+        used = (ticks() - t0) / os.sysconf("SC_CLK_TCK")
+        check("idle after the down and up: under 20 % of a core", used < 0.2, f"{used:.2f} s of CPU in 1 s")
 
         # The missing interface appears: found within about a second.
         ip("add", "vcan7", "type", "vcan")
