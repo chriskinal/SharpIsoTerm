@@ -189,8 +189,10 @@ def main():
         check("vcan7 created: STATUS active", [b[1] for t, b in ms if t == STATUS and b[0] == 1][-1:] == [0])
         reports(status, 0.01)  # what came before
         c.close()
+        # The last report within 0.3 s says the terminal has gone. A report from before the close
+        # may still arrive first: the drain above waits only 10 ms.
         rs = reports(status, 0.3)
-        check("a report at once when the terminal goes", rs and not rs[0][1]["connected"] and rs[0][1]["client"] == "",
+        check("a report at once when the terminal goes", rs and not rs[-1][1]["connected"] and rs[-1][1]["client"] == "",
               [r for _, r in rs])
     finally:
         proc.terminate()
