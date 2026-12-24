@@ -57,9 +57,10 @@ in Docker (OrbStack). Linux is built on Debian 12, so it loads on glibc 2.36 (Ra
 bookworm) and later. Windows is cross-compiled with llvm-mingw, the C++ runtime linked in: the DLL
 needs only the Windows C runtime (UCRT, in Windows 10 and later).
 
-CI (`.github/workflows/build.yml`) builds every library on GitHub runners, runs the self-test on
-macOS, Linux x64 and arm64 and Windows x64, and packs the package with all of them: each is an
-artifact of the run. Releases are on the repo's Releases page: `nightly`, a pre-release rebuilt
+CI (`.github/workflows/build.yml`) builds the Linux, Windows and Android libraries on GitHub
+runners, runs the self-test on Linux x64 and arm64 and Windows x64, and packs the package with
+them: each is an artifact of the run. It builds nothing for macOS or iOS (no macOS runner); build
+those on a Mac with `native/build.sh mac` / `ios`. Releases are on the repo's Releases page: `nightly`, a pre-release rebuilt
 from `main` at 05:00 UTC when it has moved (or by hand: Actions, build, Run workflow), and
 `vX.Y.Z` from a tag. Each has the package and every platform's native library with `isoshim.h`.
 

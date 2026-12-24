@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 The SharpIsoTerm contributors
 #
-# Builds every native library (native/build.sh), runs the self-test on each desktop platform with
-# the libraries just built, and packs SharpIsoTerm with all of them. The package and each library
+# Builds the native libraries (native/build.sh) for Linux, Windows and Android, runs the self-test
+# on Linux and Windows with the libraries just built, and packs SharpIsoTerm with all of them. No
+# macOS or iOS: nothing here waits for a macOS runner (native/build.sh mac|ios still builds them
+# on a Mac). The package and each library
 # are the run's artifacts. A tag vX.Y.Z packs version X.Y.Z; anything else X.Y.Z-ci.RUN, X.Y.Z
 # from the .csproj.
 #
@@ -48,33 +50,6 @@ jobs:
             if [ "$last" = "$GITHUB_SHA" ]; then go=false; echo "nightly is already $GITHUB_SHA"; fi
           fi
           echo "go=$go" >> "$GITHUB_OUTPUT"
-
-  apple:
-    name: native macOS + iOS
-    needs: changed
-    if: needs.changed.outputs.go == 'true'
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v7
-      - run: command -v ninja || brew install ninja
-      - run: native/build.sh mac
-      - run: native/build.sh ios
-      - run: native/build.sh ios-simulator
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-mac
-          path: native/build-mac/libisoshim.dylib
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-ios
-          path: native/build-ios/libisoshim-all.a
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-ios-simulator
-          path: native/build-ios-simulator/libisoshim-all.a
-          if-no-files-found: error
 
   android:
     name: native Android
@@ -161,12 +136,11 @@ jobs:
   # run in it is the regression for the shutdown crash.
   selftest:
     name: self-test ${{ matrix.name }}
-    needs: [apple, linux, windows]
+    needs: [linux, windows]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, runner: macos-26, lib: native-mac, dir: build-mac }
           - { name: Linux x64, runner: ubuntu-24.04, lib: native-linux-x64, dir: build-linux-x64 }
           - { name: Linux arm64, runner: ubuntu-24.04-arm, lib: native-linux-arm64, dir: build-linux-arm64 }
           - { name: Windows x64, runner: windows-2025, lib: native-windows, dir: build-windows }
@@ -186,24 +160,21 @@ jobs:
 
   pack:
     name: package
-    needs: [apple, android, linux, windows]
-    runs-on: macos-26
+    needs: [android, linux, windows]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
-      - run: dotnet workload install ios android
+      - run: dotnet workload install android
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
           path: artifacts
       - name: libraries into native/build-*/
         run: |
-          mkdir -p native/build-mac native/build-ios native/build-ios-simulator native/build-windows native/build-linux-x64 native/build-linux-arm64
-          cp artifacts/native-mac/libisoshim.dylib native/build-mac/
-          cp artifacts/native-ios/libisoshim-all.a native/build-ios/
-          cp artifacts/native-ios-simulator/libisoshim-all.a native/build-ios-simulator/
+          mkdir -p native/build-windows native/build-linux-x64 native/build-linux-arm64
           cp artifacts/native-windows/isoshim.dll native/build-windows/
           cp artifacts/native-linux-x64/libisoshim.so native/build-linux-x64/
           cp artifacts/native-linux-arm64/libisoshim.so native/build-linux-arm64/
@@ -221,14 +192,13 @@ jobs:
           esac
           echo "VERSION=$V" >> "$GITHUB_ENV"
           echo "$V"
-      - run: dotnet pack dotnet/SharpIsoTerm -c Release -o out -p:Version=$VERSION -p:ValidateXcodeVersion=false
+      - run: dotnet pack dotnet/SharpIsoTerm -c Release -o out -p:Version=$VERSION
       - name: every runtime in the package
         run: |
           unzip -l out/SharpIsoTerm.$VERSION.nupkg | tee contents.txt
-          for f in runtimes/osx/native/libisoshim.dylib runtimes/ios-arm64/native/libisoshim-all.a runtimes/iossimulator/native/libisoshim-all.a \
-                   runtimes/linux-x64/native/libisoshim.so runtimes/linux-arm64/native/libisoshim.so \
+          for f in runtimes/linux-x64/native/libisoshim.so runtimes/linux-arm64/native/libisoshim.so \
                    runtimes/win-x64/native/isoshim.dll lib/net10.0/SharpIsoTerm.dll \
-                   lib/net10.0-ios lib/net10.0-android buildTransitive/SharpIsoTerm.targets THIRD-PARTY-NOTICES.txt; do
+                   lib/net10.0-android buildTransitive/SharpIsoTerm.targets THIRD-PARTY-NOTICES.txt; do
             grep -q "$f" contents.txt || { echo "missing: $f"; exit 1; }
           done
           unzip -o -q out/SharpIsoTerm.$VERSION.nupkg 'lib/net10.0-android*/SharpIsoTerm.aar' -d aar
@@ -267,9 +237,6 @@ jobs:
           zipit() {  # zipit NAME FILE...: the files and isoshim.h, flat
             zip -j -q "release/isoshim-$1.zip" "${@:2}" native/isoshim.h LICENSE THIRD-PARTY-NOTICES.txt
           }
-          zipit osx artifacts/native-mac/libisoshim.dylib
-          zipit ios-arm64 artifacts/native-ios/libisoshim-all.a
-          zipit iossimulator artifacts/native-ios-simulator/libisoshim-all.a
           zipit linux-x64 artifacts/native-linux-x64/libisoshim.so
           zipit linux-arm64 artifacts/native-linux-arm64/libisoshim.so
           zipit win-x64 artifacts/native-windows/isoshim.dll

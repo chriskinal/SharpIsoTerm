@@ -4,12 +4,13 @@
   <!-- The terminal for a .NET host: VirtualTerminal over the native library (native/isoshim.h).
        net10.0 for the desktop (the library under runtimes/RID/native), net10.0-ios (the static
        library linked into the app) and net10.0-android (one .so per ABI). The iOS and Android
-       targets build only where their workloads are (on a Mac: -p:DesktopOnly=true leaves them out,
-       as AgOpenWeb does). The native libraries come from native/build.sh; `dotnet pack` takes the
+       target builds only on a Mac, Android wherever its workload is; -p:DesktopOnly=true leaves both
+       out, as AgOpenWeb does. CI packs on Linux: net10.0 and net10.0-android. The native libraries come from native/build.sh; `dotnet pack` takes the
        ones that are built. -->
   <PropertyGroup>
     <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('OSX')) And '$(DesktopOnly)' != 'true'">net10.0;net10.0-ios;net10.0-android</TargetFrameworks>
-    <TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('OSX')) Or '$(DesktopOnly)' == 'true'">net10.0</TargetFrameworks>
+    <TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('OSX')) And '$(DesktopOnly)' != 'true'">net10.0;net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(DesktopOnly)' == 'true'">net10.0</TargetFrameworks>
     <RootNamespace>SharpIsoTerm</RootNamespace>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
