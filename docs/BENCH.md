@@ -95,7 +95,7 @@ by netem on loopback; `GATEWAY=path/to/aow-linkd` runs the Linux gateway (`gatew
 
 **The test implements** (`bench/implement/build.sh`, Linux arm64; on the Mac in AgOpenWeb-HAT's
 `aow-hat-dev` container): upstream's VT example at 16 packets per DPO (`VT3ExampleTarget`) and
-at 255 (`VT3Example255`), both with upstream PR #793. They upload upstream's
+at 255 (`VT3Example255`). They upload upstream's
 `VT3TestPool.iop` (149,645 bytes) and switch to alarm mask 2000 on soft key 5000; the terminal
 presses it once the pool is up, which makes the run's verdict. The terminal treats the implement
 with NAME function code 16 as the one under test.

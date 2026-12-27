@@ -23,7 +23,8 @@ public interface IPoolStore
     /// <summary>The pool stored under this label, or null.</summary>
     byte[]? Load(ulong name, ReadOnlySpan<byte> label);
 
-    /// <summary>The labels stored for this implement that are this many bytes long.</summary>
+    /// <summary>The labels stored for this implement that are this many bytes long, the last stored one
+    /// last: an implement that loads a version without naming one gets that.</summary>
     IEnumerable<byte[]> List(ulong name, int labelLength);
 
     /// <summary>Removes one version. False if it could not be removed.</summary>
@@ -36,7 +37,8 @@ public interface IPoolStore
 /// <summary>Pools kept in memory, gone when the process ends: for tests.</summary>
 public sealed class MemoryPoolStore : IPoolStore
 {
-    readonly Dictionary<(ulong Name, string Label), List<byte>> pools = new();
+    readonly Dictionary<(ulong Name, string Label), (long Order, List<byte> Data)> pools = new();
+    long stored;
 
     /// <summary>How many versions are held.</summary>
     public int Count => pools.Count;
@@ -44,16 +46,17 @@ public sealed class MemoryPoolStore : IPoolStore
     public bool Save(ulong name, ReadOnlySpan<byte> label, ReadOnlySpan<byte> data, bool append)
     {
         var key = (name, Convert.ToHexString(label));
-        if (!append || !pools.TryGetValue(key, out var pool)) pools[key] = pool = new List<byte>();
-        pool.AddRange(data.ToArray());
+        if (!append || !pools.TryGetValue(key, out var pool)) pools[key] = pool = (++stored, new List<byte>());
+        pool.Data.AddRange(data.ToArray());
         return true;
     }
 
     public byte[]? Load(ulong name, ReadOnlySpan<byte> label) =>
-        pools.TryGetValue((name, Convert.ToHexString(label)), out var pool) ? pool.ToArray() : null;
+        pools.TryGetValue((name, Convert.ToHexString(label)), out var pool) ? pool.Data.ToArray() : null;
 
     public IEnumerable<byte[]> List(ulong name, int labelLength) =>
-        pools.Keys.Where(k => k.Name == name && k.Label.Length == labelLength * 2).Select(k => Convert.FromHexString(k.Label)).ToList();
+        pools.Where(p => p.Key.Name == name && p.Key.Label.Length == labelLength * 2).OrderBy(p => p.Value.Order)
+            .Select(p => Convert.FromHexString(p.Key.Label)).ToList();
 
     public bool Remove(ulong name, ReadOnlySpan<byte> label)
     {
@@ -100,6 +103,7 @@ public sealed class FilePoolStore : IPoolStore
     {
         if (!Directory.Exists(Folder(name))) return Array.Empty<byte[]>();
         return Directory.GetFiles(Folder(name), "*.iop")
+            .OrderBy(System.IO.File.GetLastWriteTimeUtc)
             .Select(Path.GetFileNameWithoutExtension)
             .Where(hex => hex!.Length == labelLength * 2)
             .Select(hex => Convert.FromHexString(hex!))
@@ -108,7 +112,8 @@ public sealed class FilePoolStore : IPoolStore
 
     public bool Remove(ulong name, ReadOnlySpan<byte> label)
     {
-        System.IO.File.Delete(File(name, label));
+        // Called before every store, so also before anything is stored for this implement.
+        if (Directory.Exists(Folder(name))) System.IO.File.Delete(File(name, label));
         return true;
     }
 

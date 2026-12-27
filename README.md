@@ -76,7 +76,9 @@ cd dotnet/android && dotnet build -c Release
 
 The iOS app needs an Apple team to sign with: `-p:DevTeam=`, or a `dotnet/Local.props` (not
 committed) with `<Project><PropertyGroup><DevTeam>…</DevTeam></PropertyGroup></Project>`.
-With Xcode newer than the .NET iOS workload supports, add `-p:ValidateXcodeVersion=false`.
+With Xcode newer than the .NET iOS workload supports, add `-p:ValidateXcodeVersion=false`; with the
+iOS 27 SDK also `-p:ValidateSceneManifest=false` (the test app has no scene delegate yet, which iOS 27
+will need: it runs on earlier versions).
 The test apps are `com.agopenweb.isostack-tests` (iOS) and `com.agopenweb.isostack_tests`
 (Android).
 
@@ -121,7 +123,7 @@ can drop.
 ## Test
 
 **Self-test** (no bus): `IsoShimSpike.RunAll` puts a terminal and an implement in one process,
-C# carrying every frame between them. Twelve runs: an upload of upstream's VT3 example pool
+C# carrying every frame between them. Thirteen runs: an upload of upstream's VT3 example pool
 (150 kB) at 16 and at 255 frames per clear-to-send, each ending in a soft key round trip and
 storing the pool; a stop the moment the pool starts parsing; a full run after it; and one where
 the implement loads the stored pool instead of uploading. It checks that both masks were drawn
@@ -129,19 +131,21 @@ and that every callback came on the stepping thread. The sixth uploads `testpool
 (ours, written by `testpools/inputs.py`: every kind of input field) and enters values in each,
 checking what the implement hears, what is refused and what the screen shows. The seventh uploads
 `testpools/drawing.iop` and checks the alarms message as its alarm mask comes and goes, and that
-the implement's audio and volume commands reach the host. The eighth starts two terminals with an
+the implement's audio and volume commands reach the host. The eighth adds one object to
+the inputs pool: a graphics context loads; an animation, which the parser doesn't read, has the pool
+refused, naming it, and is not among the types the terminal says it supports. The ninth starts two terminals with an
 implement each: each terminal has its own address and only its own implement, both screens are
-up at once and both take input, and Identify VT reaches both. The ninth drives the C# classes,
+up at once and both take input, and Identify VT reaches both. The tenth drives the C# classes,
 `VirtualTerminalStack` and `VirtualTerminal`, as a host would: two sessions with one store (the
 second loads the pool the first stored), input results, a call from inside a handler, stop from
 either thread, every event on the stack's one thread, events reaching the right one of two
 terminals, and a soft key held down repeated as held every 200 ms (none while the link is down, an
-abort when it is back). The tenth puts `AowLink` between the terminal and the
+abort when it is back). The eleventh puts `AowLink` between the terminal and the
 implement, through a scripted gateway on loopback: the hello, the pool over the link, a gateway
 gone silent (dropped after 1 s, back at once), refusals while busy, and a soft key held when the
-link went, aborted when it is back. The eleventh does the same through a simulated slcan adapter
+link went, aborted when it is back. The twelfth does the same through a simulated slcan adapter
 (`SlcanLink`): its setup commands, frames as slcan text, replies and junk lines ignored, an
-unplug and a replug. The twelfth reads mDNS answers built as responders write them
+unplug and a replug. The thirteenth reads mDNS answers built as responders write them
 (`AowLinkBrowser`, desktop and Android): compressed names, answers in pieces, a goodbye, other
 services, and damaged answers refused.
 

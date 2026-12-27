@@ -94,6 +94,9 @@ class Terminal : public isobus::VirtualTerminalServer {
 public:
 	Terminal(std::shared_ptr<isobus::InternalControlFunction> cf, std::int32_t index, const isoshim_vt_config &config)
 	    : VirtualTerminalServer(std::move(cf)), index_(index), config_(config) {
+		// No auxiliary control yet: the host has no way to show or undo an assignment, so the server
+		// makes none from an implement's Preferred Assignment.
+		set_auxiliary_assignments_handled_by_application(true);
 		if (g_host.image)
 			image_ = [index](std::uint32_t id, std::int32_t w, std::int32_t h, const std::uint8_t *rgba) { g_host.image(index, id, w, h, rgba); };
 		repaintHandle_ = get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<WorkingSet> ws) {
@@ -112,24 +115,22 @@ public:
 		});
 	}
 
-	// A pool can still be parsing on its own thread: the working set joins it when destroyed
-	// (AgIsoStack++ #805, fixing #802).
+	// A pool can still be parsing on its own thread: joined here, before anything of this class
+	// goes (the working set's destructor joins it too, AgIsoStack++ #805, fixing #802).
 	~Terminal() {
+		join_parsing_threads();
 		const auto pgn = static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ECUtoVirtualTerminal);
-		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(pgn, onImplementMessage, this);
 		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(pgn, onAddressed, this);
 	}
 
 	// After the base class's own initialize. Upstream's server takes every implement message sent
 	// to any of the process's own control functions, so with two terminals each would also answer
 	// the other's implements (and take them on): it hears only its own, and those sent to everyone
-	// (gap 11). Then a second listener for the one upstream does not handle (Identify VT from an
-	// implement not connected, gap 12).
+	// (gap 11).
 	void listen() {
 		const auto pgn = static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ECUtoVirtualTerminal);
 		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(pgn, store_rx_message, this);
 		isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(pgn, onAddressed, this);
-		isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(pgn, onImplementMessage, this);
 	}
 
 	std::shared_ptr<isobus::InternalControlFunction> controlFunction() const { return serverInternalControlFunction; }
@@ -152,16 +153,27 @@ public:
 	std::uint16_t get_data_mask_area_size_y_pixels() const override { return config_.mask_height; }
 	std::uint8_t get_supported_small_fonts_bitfield() const override { return config_.small_fonts; }
 	std::uint8_t get_supported_large_fonts_bitfield() const override { return config_.large_fonts; }
-	void suspend_working_set(std::shared_ptr<WorkingSet>) override {}
+	// A pool was refused and deleted, or deleted later because a mask showed an object it does not
+	// have. After object_pool_parse_finished and object_pool_deleted for it.
+	void suspend_working_set(std::shared_ptr<WorkingSet> ws, std::uint8_t errors, std::uint16_t parent, std::uint16_t object,
+	                         std::uint8_t poolErrors) override {
+		LOG_ERROR("[Terminal]: Object pool of the implement at address %d refused: object %u in parent %u, errors 0x%02X, pool errors 0x%02X",
+		          static_cast<int>(addressOf(ws)), static_cast<unsigned>(object), static_cast<unsigned>(parent),
+		          static_cast<unsigned>(errors), static_cast<unsigned>(poolErrors));
+		refused(ws, object);
+	}
 	SupportedWideCharsErrorCode get_supported_wide_chars(std::uint8_t, std::uint16_t, std::uint16_t, std::uint8_t &ranges,
 	                                                     std::vector<std::uint8_t> &) override {
 		ranges = 0;
 		return SupportedWideCharsErrorCode::AnyOtherError;
 	}
 	std::vector<std::uint8_t> get_supported_objects() const override {
-		std::vector<std::uint8_t> all;
-		for (int i = 0; i <= 48; ++i) all.push_back(static_cast<std::uint8_t>(i));
-		return all;
+		// What upstream's pool parser reads: one object of any other type and it refuses the whole
+		// pool. Not yet external objects (41 to 43), animations (44) and colour palettes (45).
+		std::vector<std::uint8_t> types;
+		for (int i = 0; i <= 48; ++i)
+			if (i < 41 || i > 45) types.push_back(static_cast<std::uint8_t>(i));
+		return types;
 	}
 
 	std::vector<std::array<std::uint8_t, 7>> get_versions(isobus::NAME name) override { return labels<7>(name); }
@@ -179,18 +191,17 @@ public:
 		g_replies.clear();
 		return pool;
 	}
-	// Upstream calls this once per part of the pool as it arrived, in order, for one Store Version,
-	// after delete_version for its label (AgIsoStack++ #809); the first part is the working set's
-	// first raw data buffer, so the host is told to start afresh there too.
+	// Upstream calls this once per part of the pool, in order, for one Store Version, after
+	// delete_version for its label (AgIsoStack++ #809): the first part after that starts afresh.
 	bool save_version(const std::vector<std::uint8_t> &pool, const std::vector<std::uint8_t> &label, isobus::NAME name) override {
 		if (!g_host.save) return false;
-		bool first = true;
-		for (const auto &ws : managedWorkingSetList)
-			if (nameOf(ws) == name.get_full_name() && ws->get_number_iop_files() > 0) first = &ws->get_iop_raw_data(0) == &pool;
+		const bool first = saveAfresh_;
+		saveAfresh_ = false;
 		return g_host.save(name.get_full_name(), label.data(), static_cast<int32_t>(label.size()), pool.data(),
 		                   static_cast<int32_t>(pool.size()), first ? 0 : 1) != 0;
 	}
 	bool delete_version(const std::vector<std::uint8_t> &label, isobus::NAME name) override {
+		saveAfresh_ = true;
 		return g_host.remove && g_host.remove(name.get_full_name(), label.data(), static_cast<int32_t>(label.size())) != 0;
 	}
 	bool delete_all_versions(std::uint8_t labelLen, isobus::NAME name) override {
@@ -198,8 +209,8 @@ public:
 	}
 	bool delete_object_pool(isobus::NAME) override { return true; }
 
-	// After the server deleted the pool (Delete Object Pool) and cleared the active working set;
-	// the working set stays, and its next pool comes into the same one.
+	// After the server deleted the pool (Delete Object Pool, or a pool refused) and cleared the
+	// active working set; the working set stays, and its next pool comes into the same one.
 	void object_pool_deleted(std::shared_ptr<WorkingSet> ws) override {
 		listChanged_ = true;
 		renderer_.forget(ws.get());
@@ -208,32 +219,25 @@ public:
 
 	void object_pool_parse_finished(std::shared_ptr<WorkingSet> ws, bool success) override {
 		listChanged_ = true;
-		if (success)
+		if (success) {
+			refused_.erase(ws.get());
 			g_host.event(index_, ISOSHIM_POOL_OK, static_cast<int32_t>(ws->get_object_tree().size()), addressOf(ws));
-		else
-			g_host.event(index_, ISOSHIM_POOL_BAD, ws->get_object_pool_faulting_object_id(), addressOf(ws));
+		} else if (ws->get_object_pool_processing_state() == State::Joined) {
+			refused(ws, ws->get_object_pool_faulting_object_id()); // a stored pool: kept, and not suspended
+		} // else an uploaded one, deleted already: suspend_working_set follows with the object at fault
 	}
 
 	void handle_unexpected_working_set_shutdown(std::shared_ptr<WorkingSet> ws, UnexpectedShutdownReason reason) override {
 		listChanged_ = true;
+		refused_.erase(ws.get());
 		renderer_.forget(ws.get());
 		if (ws == openWs_) setOpen(ws, isobus::NULL_OBJECT_ID); // the host's editor closes
 		g_host.event(index_, ISOSHIM_WS_SHUTDOWN, static_cast<int32_t>(reason), addressOf(ws));
 	}
 
 	void step() {
-		// A pool that arrived in this step's frames is parsing now, on its own thread (upstream's
-		// transferred_object_pool_parse_start hook is never called, AgIsoStack++ #802, so it is
-		// looked for here).
-		for (const auto &ws : managedWorkingSetList) {
-			const bool running = ws->get_object_pool_processing_state() == State::Running;
-			if (running && parsing_.insert(ws.get()).second) {
-				listChanged_ = true;
-				g_host.event(index_, ISOSHIM_PARSE_START, 0, addressOf(ws));
-			}
-			if (!running) parsing_.erase(ws.get());
-		}
 		update();
+		reportParsing();
 		flushOutbox();
 		followActive();
 		reportWorkingSets();
@@ -429,7 +433,6 @@ private:
 		auto *self = static_cast<Terminal *>(parent);
 		const auto to = m.get_destination_control_function();
 		if (to != nullptr && to != self->serverInternalControlFunction) return;
-		if (m.get_data_length() > 0 && m.get_uint8_at(0) == static_cast<std::uint8_t>(Function::IdentifyVTMessage)) return; // ours
 		store_rx_message(m, self); // into upstream's queue, which update() works through
 	}
 
@@ -454,18 +457,10 @@ private:
 		message(lastAlarms_);
 	}
 
-	static void onImplementMessage(const isobus::CANMessage &m, void *parent) {
-		auto *self = static_cast<Terminal *>(parent);
-		const auto &data = m.get_data();
-		if (data.size() < 8) return;
-		const auto to = m.get_destination_control_function();
-		// Identify VT, from any implement, connected or not, to this terminal or to every one: the
-		// host shows the terminal's number for about 3 s (so the operator can pick a terminal in
-		// the implement's own settings). Upstream takes it only from a connected implement.
-		if (data[0] == static_cast<std::uint8_t>(Function::IdentifyVTMessage) && (to == nullptr || to == self->serverInternalControlFunction)) {
-			self->message("{\"type\":\"identify\"}");
-		}
-	}
+	// Identify VT, from any implement, connected or not, to this terminal or to every one: the host
+	// shows the terminal's number for about 3 s (so the operator can pick a terminal in the
+	// implement's own settings). Upstream answers it.
+	void identify_vt() override { message("{\"type\":\"identify\"}"); }
 
 	// Control Audio Signal and Set Audio Volume, passed to the host (upstream answers them).
 	std::shared_ptr<WorkingSet> workingSetOf(const std::shared_ptr<isobus::ControlFunction> &cf) const {
@@ -496,14 +491,14 @@ private:
 	}
 
 	// The implement's ESC command, or upstream finding the open field removed, hidden or replaced
-	// (upstream answers the command, naming the field or saying none was open, and sends the VT ESC
-	// message when the field went): the field closes and is deselected. No VT ESC message from here.
+	// (upstream answers the command, naming the field or saying none was open, sends the VT ESC
+	// message when the field went, and runs the field's On ESC macros): the field closes and is
+	// deselected. No VT ESC message from here.
 	std::uint16_t abort_input(std::shared_ptr<WorkingSet> ws) override {
 		if (openWs_ != ws || openId_ == isobus::NULL_OBJECT_ID) return isobus::NULL_OBJECT_ID;
 		const std::uint16_t id = openId_;
 		setOpen(ws, isobus::NULL_OBJECT_ID);
 		ws->set_object_focus(isobus::NULL_OBJECT_ID);
-		runMacros(ws, find(ws, id), isobus::EventID::OnESC);
 		post([=] { return send_select_input_object_message(id, false, false, ws->get_control_function()); });
 		dirty_ = true;
 		return id;
@@ -548,6 +543,28 @@ private:
 		openWs_ = id == isobus::NULL_OBJECT_ID ? nullptr : ws;
 		if (id != isobus::NULL_OBJECT_ID || wasOpen)
 			message(renderer_.edit(*ws, nameOf(ws), id, image_));
+	}
+
+	// A pool whose transfer ended in this update() is parsing now, on its own thread (upstream's
+	// transferred_object_pool_parse_start hook is never called, AgIsoStack++ #802, so it is looked
+	// for here). A short parse can be over already; it is joined and answered in the next update().
+	void reportParsing() {
+		for (const auto &ws : managedWorkingSetList) {
+			const auto state = ws->get_object_pool_processing_state();
+			const bool parsing = state == State::Running || state == State::Success || state == State::Fail;
+			if (parsing && parsing_.insert(ws.get()).second) {
+				listChanged_ = true;
+				refused_.erase(ws.get());
+				g_host.event(index_, ISOSHIM_PARSE_START, 0, addressOf(ws));
+			}
+			if (!parsing) parsing_.erase(ws.get());
+		}
+	}
+
+	void refused(const std::shared_ptr<WorkingSet> &ws, std::uint16_t object) {
+		listChanged_ = true;
+		refused_.insert(ws.get());
+		g_host.event(index_, ISOSHIM_POOL_BAD, object, addressOf(ws));
 	}
 
 	template<std::size_t N>
@@ -639,6 +656,8 @@ private:
 					text = workingSetObject(ws) ? "ready" : "failed";
 				else if (ws->is_object_pool_transfer_in_progress())
 					text = "transferring";
+				else if (refused_.count(ws.get()))
+					text = "failed"; // upstream has deleted the pool; until the implement sends another
 				json.key("state").value(text).key("progress").value(static_cast<int>(ws->iop_load_percentage()));
 				if (state == State::Joined) json.key("objects").value(static_cast<int>(ws->get_object_tree().size()));
 				if (const auto object = workingSetObject(ws)) json.key("selectable").value(object->get_selectable());
@@ -667,6 +686,8 @@ private:
 	const isoshim_vt_config config_;
 	isoshim::ImageSink image_;
 	std::set<const WorkingSet *> parsing_;
+	std::set<const WorkingSet *> refused_; // the last pool was refused
+	bool saveAfresh_ = true;               // the next save_version starts a version
 	std::map<const WorkingSet *, int> progress_;
 	std::size_t reportedCount_ = 0;
 	bool listChanged_ = true;
@@ -709,13 +730,21 @@ TestImplement *implementAt(std::int32_t index) {
 	return index >= 0 && index < static_cast<std::int32_t>(g_implements.size()) ? g_implements[index].get() : nullptr;
 }
 
-// Self-test: a terminal's answer to a test implement's ESC command, which upstream's client does
-// not report.
-void heardEscResponse(const isobus::CANMessage &m, void *parent) {
+// Self-test: a terminal's answers to a test implement that upstream's client does not report: to
+// its ESC command and to Get Supported Objects.
+void heardResponse(const isobus::CANMessage &m, void *parent) {
 	const auto *implement = static_cast<const TestImplement *>(parent);
 	const auto &data = m.get_data();
-	if (data.size() < 4 || data[0] != 0x92 || m.get_destination_control_function() != implement->cf) return;
+	if (data.size() < 4 || m.get_destination_control_function() != implement->cf) return;
 	isoshim::Json json;
+	if (data[0] == 0xC5) {
+		json.begin_object().key("type").value("implement").key("event").value("supportedObjects").key("list").begin_array();
+		for (std::size_t i = 2; i < data.size() && i < 2u + data[1]; ++i) json.value(static_cast<int>(data[i]));
+		json.end_array().end_object();
+		message(implement->terminal, json.str());
+		return;
+	}
+	if (data[0] != 0x92) return;
 	json.begin_object().key("type").value("implement").key("event").value("escResponse");
 	json.key("o").value(static_cast<int>(m.get_uint16_at(1))).key("error").value(static_cast<int>(data[3])).end_object();
 	message(implement->terminal, json.str());
@@ -858,7 +887,7 @@ int32_t isoshim_test_implement(int32_t terminal, const uint8_t *pool, int32_t po
 		message(terminal, json->str());
 	});
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(
-	  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardEscResponse, self);
+	  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardResponse, self);
 	self->client->initialize(false); // updated from isoshim_step, not its own thread
 	g_implements.push_back(std::move(implement));
 	return index;
@@ -1035,7 +1064,7 @@ void isoshim_stop(void) {
 	for (const auto &implement : g_implements) {
 		implement->client->terminate();
 		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(
-		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardEscResponse, implement.get());
+		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardResponse, implement.get());
 		implement->client.reset();
 	}
 	for (auto &server : g_servers) server.terminal.reset(); // joins any parsing thread

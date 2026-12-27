@@ -41,7 +41,7 @@ echoes it to the sending socket.
   single-producer and lock-free, but the stack's own thread and an application thread both push
   to it (upstream issue #656). One frame is lost silently and an ETP transfer aborts (a missing
   data packet or DPO). Upstream PR #793 adds a lock; the bench's implements are built with it
-  (`bench/implement/pr793-transmit-queue.patch`). This wrapper does not use the hardware layer.
+  (`bench/implement/pr793-transmit-queue.patch`, gone since the pin carries it, 2026-12-27). This wrapper does not use the hardware layer.
 - A VT client (AgOpenWeb-HAT's) gave up on a terminal 10 s after starting unless connected,
   killing slow uploads.
 

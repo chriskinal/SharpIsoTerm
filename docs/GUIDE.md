@@ -445,6 +445,7 @@ takes about a second instead of an upload (about 15 s for a 150 kB pool at 250 k
 | An implement uploads every time it connects | The store isn't kept: the `FilePoolStore` folder is temporary or cleared, or a custom store returns false. |
 | An implement uploads again after a few seconds | It lost the terminal for 3 s: a link cut, or a handler blocking the stack's thread. |
 | Upload stalls or fails partway | Handlers or the store too slow; frames held up in your transport; `HandlerFailed`. Turn on `Log` at level 1. |
+| An implement uploads to the end, then is `Failed` and never opens | Its pool was refused: `PoolRejected` names the object. With `Log` on, the stack's error lines say why; an object type it doesn't read is the likeliest (see Limits). |
 | `DllNotFoundException` / `EntryPointNotFoundException` | No native library for this runtime in the package. On iOS, reference the package (its build targets link the static library), not just the DLL. |
 | "A terminal stack is already running in this process." | One per process: stop the first, or give one stack a higher `Count`. |
 | An implement is on the wrong terminal | It chose it: change its VT setting in the implement's own menu. |
@@ -457,11 +458,16 @@ errors.
 ## Limits
 
 - One stack per process, up to four terminals, on one bus (channel 0).
-- **Not drawn yet** (shown as labelled boxes): animations, graphics contexts, scaled graphics,
-  VT 6 window masks and key groups, and other newer objects. Fonts are approximations of the
-  standard's fixed cells.
+- **Not drawn yet** (shown as labelled boxes): graphics contexts, scaled graphics, VT 6 window
+  masks and key groups. Fonts are approximations of the standard's fixed cells.
+- **Not read yet**: animations, colour palettes, external objects (definition, reference NAME,
+  pointer) and manufacturers' own object types. A pool with even one of them is refused whole
+  (`PoolRejected`, with the object's id): the implement uploads to the end and never opens. The
+  terminal leaves them out when an implement asks what it supports (Get Supported Objects), but
+  not every implement asks.
 - **Auxiliary control** (joysticks assigned to implement functions) is not supported.
-- On Show and On Hide macros don't run when the mask changes (an upstream gap); other macros do.
+- A mask an implement locks while it changes it (Lock/Unlock Mask) is not held still: the changes
+  show as they come.
 - The terminal reports VT version 5 by default; implements needing 6-only features may fall back
   or refuse.
 

@@ -15,6 +15,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using SharpIsoTerm;
 using SharpIsoTerm.Interop;
 using static SharpIsoTerm.Interop.IsoShim;
 
@@ -159,13 +160,15 @@ public static unsafe class IsoShimSpike
     /// report goes to log.</summary>
     public static bool RunAll(Action<string> log)
     {
-        bool ok = Run(log, 16);
+        bool ok = StoreOrder(log);
+        ok &= Run(log, 16);
         ok &= Run(log, 255);
         ok &= Run(log, 255, stopWhenParsing: true);
         ok &= Run(log, 255);
         ok &= Run(log, 255, fromStore: true);
         ok &= RunInput(log);
         ok &= RunAlarms(log);
+        ok &= RunObjectTypes(log);
         ok &= RunTerminals(log);
         ok &= VirtualTerminalTest.Run(log);
         ok &= AowLinkTest.Run(log);
@@ -175,6 +178,31 @@ public static unsafe class IsoShimSpike
 #endif
         if (ScreenDir != null) WriteScreens(log);
         log(ok ? "ALL PASS" : "SOME FAILED");
+        return ok;
+    }
+
+    /// <summary>Both stores list the last stored version last, also one stored again: an
+    /// implement's Load Version with a blank label gets that one.</summary>
+    static bool StoreOrder(Action<string> log)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "isoshim-store-" + Guid.NewGuid().ToString("N"));
+        bool ok = true;
+        try
+        {
+            foreach (IPoolStore s in new IPoolStore[] { new MemoryPoolStore(), new FilePoolStore(folder) })
+            {
+                foreach (byte label in new byte[] { 3, 1, 2, 3 })
+                {
+                    byte[] bytes = Enumerable.Repeat(label, 7).ToArray();
+                    s.Remove(1, bytes); // as the server does before each store
+                    s.Save(1, bytes, bytes, append: false);
+                    Thread.Sleep(20); // file times apart
+                }
+                string order = string.Concat(s.List(1, 7).Select(l => l[0]));
+                if (order != "123") { ok = false; log($"FAIL {s.GetType().Name} lists its versions {order}, not in the order stored"); }
+            }
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         return ok;
     }
 
@@ -236,6 +264,7 @@ public static unsafe class IsoShimSpike
         // A little more of the bus, so the last screen is drawn and a store finishes.
         for (var end = clock.Elapsed.TotalMilliseconds + 300; clock.Elapsed.TotalMilliseconds < end;) { isoshim_step(); Thread.Sleep(2); }
         isoshim_stop();
+        if (stopWhenParsing) { log("FAIL: never caught the pool parsing"); return false; }
         log($"frames: terminal sent {framesFrom0}, implement sent {framesFrom1} ({bytesFrom1} bytes)");
         log($"working sets: {workingSets}");
         bool drewData = screens.Any(s => s.Contains("\"mask\":1000,\"kind\":\"data\""));
@@ -427,6 +456,78 @@ public static unsafe class IsoShimSpike
         bool pass = failures == 0 && !callbackOffThread;
         log(pass ? "PASS: alarms and audio" : $"FAIL: alarms and audio, {failures} checks failed");
         return pass;
+    }
+
+    /// <summary>Object types (issue #10) on testpools/inputs.iop with one object added: a graphics
+    /// context loads; an animation, which upstream's parser doesn't read, has the pool refused,
+    /// naming the object, and the implement listed as failed. What the terminal says it supports
+    /// matches.</summary>
+    static bool RunObjectTypes(Action<string> log)
+    {
+        log("--- object types");
+        stepThread = Environment.CurrentManagedThreadId;
+        callbackOffThread = false;
+        int failures = 0;
+        void Check(string what, bool pass)
+        {
+            if (!pass) failures++;
+            log($"  {(pass ? "ok  " : "FAIL")} {what}");
+        }
+        // Object 60000. A graphics context: 100 x 50, viewport at 0,0, canvas 100 x 50, zoom 1.0,
+        // cursor 0,0, black on white, no attribute objects, 8 bit colour.
+        byte[] graphics = { 0x60, 0xEA, 36, 100, 0, 50, 0, 0, 0, 0, 0, 100, 0, 50, 0, 0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 1,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0 };
+        // An animation: 100 x 50, refresh 100 ms, value 0, enabled, first 0, last 0, default 0,
+        // options 0, no children, no macros.
+        byte[] animation = { 0x60, 0xEA, 44, 100, 0, 50, 0, 100, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+        foreach (var (what, added, loads) in new[] { ("a graphics context", graphics, true), ("an animation", animation, false) })
+        {
+            mask = poolBad = poolObjects = -1;
+            workingSets = null;
+            heard.Clear();
+            store.Clear();
+            byte[] pool = LoadPool("inputs.iop").Concat(added).ToArray();
+            var config = new Config();
+            var host = new Host
+            {
+                Send = &OnSend, Event = &OnEvent, Message = &OnMessage, Image = &OnImage,
+                Save = &OnSave, Load = &OnLoad, List = &OnList, Remove = &OnRemove,
+            };
+            int rc = isoshim_vt_start(&config, 1, &host);
+            if (rc == 0)
+                fixed (byte* p = pool)
+                    rc = isoshim_test_implement(0, p, pool.Length);
+            if (rc != 0) { log($"FAIL start returned {rc}"); isoshim_stop(); return false; }
+            var clock = Stopwatch.StartNew();
+            bool StepUntil(Func<bool> done, double ms = 2000)
+            {
+                for (var end = clock.Elapsed.TotalMilliseconds + ms; clock.Elapsed.TotalMilliseconds < end;)
+                {
+                    if (done()) return true;
+                    isoshim_step();
+                    Thread.Sleep(2);
+                }
+                return done();
+            }
+            if (loads)
+            {
+                Check($"{what}: the pool loads and its mask is shown", StepUntil(() => mask == 1000 || poolBad >= 0, 15000) && poolBad < 0);
+                Check("Get Supported Objects: answered", TestSend(0xC5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) == 1
+                    && StepUntil(() => heard.Any(h => h.Contains("\"supportedObjects\""))));
+                Check("with graphics contexts (36), and none of the types the parser refuses (41 to 45)",
+                    heard.Any(h => h.Contains(",35,36,37,38,39,40,46,47,48]")));
+            }
+            else
+            {
+                Check($"{what}: the pool is refused, naming the object", StepUntil(() => mask == 1000 || poolBad >= 0, 15000) && poolBad == 60000);
+                Check("the implement is listed as failed", StepUntil(() => workingSets?.Contains("\"state\":\"failed\"") == true));
+            }
+            isoshim_stop();
+        }
+        log($"every callback on the stepping thread: {(callbackOffThread ? "no" : "yes")}");
+        bool ok = failures == 0 && !callbackOffThread;
+        log(ok ? "PASS: object types" : $"FAIL: object types, {failures} checks failed");
+        return ok;
     }
 
     /// <summary>Two terminals in one stack, as two displays in one cab: the example implement

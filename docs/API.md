@@ -89,7 +89,7 @@ All on the stack's thread, each for this terminal only.
 | `Action Identify` | An implement asked this terminal, or every terminal, to show its number (Identify VT): show it for about 3 s. From `identify`. |
 | `Action<int> AddressClaimed` | The terminal has this address. |
 | `Action<int, int> PoolLoaded` | An implement's pool is up: its address, the number of objects. |
-| `Action<int, int> PoolRejected` | An implement's pool was refused: its address, the object at fault. |
+| `Action<int, int> PoolRejected` | An implement's pool was refused, or deleted later because a mask showed an object it doesn't have: its address, the object at fault (65535 if none is known). |
 | `Action<int, int> ImplementLost` | An implement went away: its address, the reason (0 no maintenance message for 3 s, 1 it started over). |
 
 ## VirtualTerminalOptions
@@ -139,7 +139,7 @@ every terminal. Called on the stack's thread: keep it quick. An exception counts
 |---|---|
 | `bool Save(ulong name, ReadOnlySpan<byte> label, ReadOnlySpan<byte> data, bool append)` | Stores a pool or a part of it: the first part with `append` false. False: not stored. |
 | `byte[]? Load(ulong name, ReadOnlySpan<byte> label)` | The pool, or null. |
-| `IEnumerable<byte[]> List(ulong name, int labelLength)` | The labels stored for this implement of this length. |
+| `IEnumerable<byte[]> List(ulong name, int labelLength)` | The labels stored for this implement of this length, the last stored one last (an implement that loads without naming a version gets that). |
 | `bool Remove(ulong name, ReadOnlySpan<byte> label)` | Also before each Store Version's `Save`, whether or not anything is stored; that result is not used. |
 | `bool RemoveAll(ulong name, int labelLength)` | Every version of this label length. |
 
@@ -355,8 +355,9 @@ Numbers arrive formatted (scale, offset, decimals, exponential, leading zeros, b
 truncation). The reference painter is `painter/vtpaint.js`: `VtImages`, `vtPaintMask`,
 `vtPaintKey`, `vtPaintItems`, `vtHit`.
 
-Not drawn yet, so shown as `box`: animations, graphics contexts, scaled graphics, external
-objects, VT 6 window masks and key groups.
+Not drawn yet, so shown as `box`: graphics contexts, scaled graphics, VT 6 window masks and key
+groups. A pool with an animation, a colour palette, an external object or a manufacturer's own
+object type is refused whole (`PoolRejected`): upstream's parser doesn't read them.
 
 ## The C interface
 

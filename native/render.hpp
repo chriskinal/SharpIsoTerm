@@ -85,6 +85,8 @@ private:
 	std::map<std::pair<const isobus::VirtualTerminalServerManagedWorkingSet *, std::uint16_t>,
 	         std::pair<std::uint32_t, const isobus::VTObject *>>
 	  images_;
+	// The colour map each implement's pictures were made with (Select Colour Map).
+	std::map<const isobus::VirtualTerminalServerManagedWorkingSet *, std::uint16_t> colourMaps_;
 	std::set<std::uint16_t> touchable_;
 };
 

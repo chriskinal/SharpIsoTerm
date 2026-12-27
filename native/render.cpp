@@ -352,6 +352,10 @@ struct Renderer::Pass {
 std::string Renderer::screen(WS &ws, std::uint64_t name, std::uint16_t maskWidth, std::uint16_t maskHeight, std::uint8_t keyWidth,
                              std::uint8_t keyHeight, std::uint16_t focus, bool open, const ImageSink &image) {
 	Json json;
+	if (auto &map = colourMaps_[&ws]; map != ws.get_selected_colour_map()) {
+		map = ws.get_selected_colour_map();
+		forget(&ws); // its pictures are sent again in the new colours
+	}
 	touchable_.clear();
 	Pass pass{ ws, json, image, ws.get_object_tree(), focus, open, &touchable_ };
 	json.begin_object().key("type").value("screen").key("ws").value(hexName(name));
