@@ -3,8 +3,8 @@
 #
 # Builds the native libraries (native/build.sh) for Linux, Windows and Android, runs the self-test
 # on Linux and Windows with the libraries just built, and packs SharpIsoTerm with all of them. No
-# macOS or iOS: nothing here waits for a macOS runner (native/build.sh mac|ios still builds them
-# on a Mac). The package and each library
+# macOS or iOS: nothing here waits for a macOS runner (on a Mac, native/build.sh mac|ios
+# still builds them, and native/pack-apple.sh a release's package with them). The package and each library
 # are the run's artifacts. A tag vX.Y.Z packs version X.Y.Z; anything else X.Y.Z-ci.RUN, X.Y.Z
 # from the .csproj.
 #

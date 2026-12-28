@@ -11,3 +11,4 @@ painter/out/
 testpools/local/
 build-gateway/
 .pio/
+build-release/

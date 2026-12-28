@@ -60,7 +60,9 @@ needs only the Windows C runtime (UCRT, in Windows 10 and later).
 CI (`.github/workflows/build.yml`) builds the Linux, Windows and Android libraries on GitHub
 runners, runs the self-test on Linux x64 and arm64 and Windows x64, and packs the package with
 them: each is an artifact of the run. It builds nothing for macOS or iOS (no macOS runner); build
-those on a Mac with `native/build.sh mac` / `ios`. Releases are on the repo's Releases page: `nightly`, a pre-release rebuilt
+those on a Mac with `native/build.sh mac` / `ios`. For a release, `native/pack-apple.sh vX.Y.Z` on a Mac
+builds them from the tag, adds CI's other libraries, tests, and packs `X.Y.Z-apple`, the package with
+every platform; it prints the command that adds it to the release. Releases are on the repo's Releases page: `nightly`, a pre-release rebuilt
 from `main` at 05:00 UTC when it has moved (or by hand: Actions, build, Run workflow), and
 `vX.Y.Z` from a tag. Each has the package and every platform's native library with `isoshim.h`.
 
