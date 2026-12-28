@@ -41,12 +41,13 @@ public static unsafe class IsoShim
         public uint Identity;
         public ushort Manufacturer, MaskWidth, MaskHeight;
         public byte FunctionInstance, PreferredAddress, KeyWidth, KeyHeight, PhysicalKeys, VirtualKeys, NavigationKeys,
-                    Version, SmallFonts, LargeFonts, PacketsPerCts, Reserved0, Reserved1, Reserved2;
+                    Version, SmallFonts, LargeFonts, PacketsPerCts, Auxiliary, Reserved0, Reserved1;
     }
 
     [DllImport(Lib)] public static extern int isoshim_version();
     [DllImport(Lib)] public static extern int isoshim_vt_start(Config* configs, int count, Host* host);
     [DllImport(Lib)] public static extern int isoshim_test_implement(int terminal, byte* pool, int poolLen);
+    [DllImport(Lib)] public static extern int isoshim_test_aux_implement(int terminal, byte* pool, int poolLen, ushort* inputs, int inputCount);
     [DllImport(Lib)] public static extern int isoshim_test_masks(int terminal, ushort* ids, int max);
     [DllImport(Lib)] public static extern int isoshim_test_show(int implement, ushort mask);
     [DllImport(Lib)] public static extern int isoshim_test_send(int implement, byte* data, int len, int global);
@@ -70,6 +71,9 @@ public static unsafe class IsoShim
     [DllImport(Lib)] public static extern int isoshim_set_number(int terminal, ushort objectId, uint value);
     [DllImport(Lib)] public static extern int isoshim_set_string(int terminal, ushort objectId, byte* utf8, int len);
     [DllImport(Lib)] public static extern int isoshim_escape(int terminal);
+    [DllImport(Lib)] public static extern int isoshim_aux_check(int terminal, ulong functionName, ushort functionId, ulong inputName, ushort inputId);
+    [DllImport(Lib)] public static extern int isoshim_aux_assign(int terminal, ulong functionName, ushort functionId, ulong inputName, ushort inputId);
+    [DllImport(Lib)] public static extern int isoshim_aux_unassign(int terminal, ulong functionName, ushort functionId);
     [DllImport(Lib)] public static extern int isoshim_link_up();
 
     public static int SetString(int terminal, ushort objectId, string text)

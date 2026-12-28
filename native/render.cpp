@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
+#include <tuple>
 
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
@@ -246,6 +247,7 @@ struct Renderer::Pass {
 	const std::map<std::uint16_t, std::shared_ptr<VTObject>> &tree;
 	std::uint16_t focus = NULL_OBJECT_ID; // the selected input, marked on its hit
 	bool open = false;                    // and whether it is open for input
+	int keyWidth = 0, keyHeight = 0;      // a designator's size on a mask
 	std::set<std::uint16_t> *touchable = nullptr; // collects the enabled inputs and buttons drawn
 
 	std::shared_ptr<VTObject> find(std::uint16_t id) const {
@@ -352,12 +354,9 @@ struct Renderer::Pass {
 std::string Renderer::screen(WS &ws, std::uint64_t name, std::uint16_t maskWidth, std::uint16_t maskHeight, std::uint8_t keyWidth,
                              std::uint8_t keyHeight, std::uint16_t focus, bool open, const ImageSink &image) {
 	Json json;
-	if (auto &map = colourMaps_[&ws]; map != ws.get_selected_colour_map()) {
-		map = ws.get_selected_colour_map();
-		forget(&ws); // its pictures are sent again in the new colours
-	}
+	followColours(ws);
 	touchable_.clear();
-	Pass pass{ ws, json, image, ws.get_object_tree(), focus, open, &touchable_ };
+	Pass pass{ ws, json, image, ws.get_object_tree(), focus, open, keyWidth, keyHeight, &touchable_ };
 	json.begin_object().key("type").value("screen").key("ws").value(hexName(name));
 
 	const auto workingSet = std::static_pointer_cast<WorkingSet>(ws.get_working_set_object());
@@ -414,6 +413,23 @@ std::string Renderer::screen(WS &ws, std::uint64_t name, std::uint16_t maskWidth
 	}
 	json.end_object();
 	return json.str();
+}
+
+void Renderer::followColours(WS &ws) {
+	if (auto &map = colourMaps_[&ws]; map != ws.get_selected_colour_map()) {
+		map = ws.get_selected_colour_map();
+		forget(&ws); // its pictures are sent again in the new colours
+	}
+}
+
+void Renderer::designator(Json &json, WS &ws, std::uint16_t id, const ImageSink &image) {
+	followColours(ws);
+	Pass pass{ ws, json, image, ws.get_object_tree() };
+	const auto object = pass.find(id);
+	if (!object) return;
+	json.key("bg").value(pass.colour(object->get_background_color())).key("items").begin_array();
+	for (std::uint16_t i = 0; i < object->get_number_children(); ++i) draw(pass, object->get_child_id(i), object->get_child_x(i), object->get_child_y(i), 1);
+	json.end_array();
 }
 
 // The editor for one input field (docs/API.md, the edit message).
@@ -813,6 +829,37 @@ void Renderer::draw(Pass &pass, std::uint16_t id, int x, int y, int depth) {
 			json.key("img").value(image).end_object();
 			return;
 		}
+		// A pointer to a designator: 0 the function or input named, 1 what that is assigned to,
+		// 2 this working set, 3 the working set of what it is assigned to. In a soft key's size.
+		case Type::AuxiliaryControlDesignatorType2: {
+			const auto pointer = std::static_pointer_cast<AuxiliaryControlDesignatorType2>(object);
+			const int type = pointer->get_pointer_type();
+			WS *owner = &pass.ws;
+			std::uint16_t target = pointer->get_auxiliary_object_id();
+			std::shared_ptr<WS> other;
+			if (type == 1 || type == 3) {
+				if (target == NULL_OBJECT_ID || !assigned_) return;
+				std::tie(other, target) = assigned_(pass.ws, target);
+				if (!other) return; // assigned to nothing
+				owner = other.get();
+			}
+			if (type >= 2) {
+				const auto workingSet = owner->get_working_set_object();
+				if (!workingSet) return;
+				target = workingSet->get_id();
+			}
+			if (owner != &pass.ws) followColours(*owner);
+			Pass inner{ *owner, json, pass.image, owner->get_object_tree() };
+			const auto shown = inner.find(target);
+			if (!shown) return;
+			pass.clip(id, x, y, pass.keyWidth, pass.keyHeight);
+			inner.box("rect", target, x, y, pass.keyWidth, pass.keyHeight);
+			json.key("fill").value(inner.colour(shown->get_background_color())).end_object();
+			for (std::uint16_t i = 0; i < shown->get_number_children(); ++i)
+				draw(inner, shown->get_child_id(i), x + shown->get_child_x(i), y + shown->get_child_y(i), depth + 1);
+			pass.unclip(id);
+			return;
+		}
 		// Not drawn: values, attributes, macros and the like.
 		case Type::NumberVariable:
 		case Type::StringVariable:
@@ -830,7 +877,6 @@ void Renderer::draw(Pass &pass, std::uint16_t id, int x, int y, int depth) {
 		case Type::AuxiliaryInputType1:
 		case Type::AuxiliaryFunctionType2:
 		case Type::AuxiliaryInputType2:
-		case Type::AuxiliaryControlDesignatorType2:
 		case Type::ExternalObjectDefinition:
 		case Type::ExternalReferenceNAME:
 			return;

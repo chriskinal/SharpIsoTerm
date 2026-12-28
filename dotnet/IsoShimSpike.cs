@@ -171,6 +171,7 @@ public static unsafe class IsoShimSpike
         ok &= RunObjectTypes(log);
         ok &= RunTerminals(log);
         ok &= VirtualTerminalTest.Run(log);
+        ok &= AuxiliaryTest.Run(log);
         ok &= AowLinkTest.Run(log);
         ok &= SlcanLinkTest.Run(log);
 #if !IOS && !__IOS__

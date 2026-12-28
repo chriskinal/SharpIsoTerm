@@ -32,6 +32,11 @@ Rules an integration must keep:
   port or, on Android, USB; not iOS), both wired with `stack.Attach(link)` and `Send = link.Send`.
   `AowLinkBrowser` finds gateways on the network (DNS-SD `_aowlink._tcp`) for the operator to pick
   by name.
+- Auxiliary control (joystick inputs assigned to implement functions) is off unless
+  `AuxiliaryControl = true`, and then implements' preferred assignments are applied by themselves:
+  only turn it on in a host that shows `AuxiliaryChanged` and can call `UnassignAuxiliaryAsync`. Name
+  functions and inputs by `AuxiliaryId` (NAME and object id), never by object id alone. Show
+  `Input` (confirmed), not `Wanted`; a refused change leaves the function with no input.
 - Subscribe to `HandlerFailed`: exceptions in handlers and stores go there, not to the caller.
 
 Minimal host:
@@ -42,7 +47,7 @@ var stack = new VirtualTerminalStack(new VirtualTerminalOptions { Send = link.Se
 stack.Attach(link);
 stack.HandlerFailed += e => log(e);
 var vt = stack.Terminals[0];
-vt.Message += json => page.Post(json);   // screen, edit, workingSets, alarms, audio, volume, identify
+vt.Message += json => page.Post(json);   // screen, edit, workingSets, alarms, audio, volume, identify, aux, auxEvent
 vt.Image += image => page.PostImage(image);
 stack.Start();
 link.Start();

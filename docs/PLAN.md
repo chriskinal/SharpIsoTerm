@@ -37,6 +37,14 @@ offered to the Open-Agriculture project once it is a library rather than a spike
   one terminal: one terminal has one active implement, and implements may ignore input while not
   active. One stack per process still (the network manager is one); the terminals share the
   stepping thread, the bus, and the pool store.
+- **Auxiliary control is off unless the host asks for it** (2026-12-27,
+  [issue #11](https://github.com/chriskinal/SharpIsoTerm/issues/11)): upstream's server makes the
+  assignments (#1047), also those an implement prefers, so a host that can't show or undo one must
+  not have any made. Three things differ from upstream's own list: a function shows the input its
+  implement confirmed, not the one asked for; an implement that goes during a change is reported
+  (`lost`; upstream forgets it silently); and everything is named by NAME and object id. A failed move
+  leaves the function with no input (the old one is removed first, as the standard says); the host
+  may assign the old one again, the terminal doesn't by itself.
 - **MIT**, so it can go upstream unchanged. The user intends to offer it to Open-Agriculture.
 
 ## Known costs
@@ -169,6 +177,7 @@ upstream pull request with a test; the wrapper's terminal will meet them.
 | 11 | The server takes every implement message addressed to any of the process's own control functions (the network manager's any-function callbacks), not only its own: with two terminals in one process each answers and takes on the other's implements, and neither screen comes up. The wrapper swaps upstream's listener for one that passes only messages to its own terminal or to everyone (`Terminal::listen`; the two-terminal self-test fails without it) (found here, 2026-10-25) | several terminals |
 | 12 | Identify VT is handled only from a connected implement (in the connection-dependent messages), and `identify_vt` only logs; an implement asks while the operator is choosing a terminal, before it connects, and gets a NACK. The wrapper answers it for every implement from its own listener and passes `identify` to the host (found here, 2026-10-25; fixed upstream: the server takes it from any implement, answers it and calls `identify_vt`, [#1023](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1023), in the pin since 2026-12-27; the wrapper overrides that and its own listener is gone) | several terminals |
 | 10 | The pool parser checks an alarm mask's acoustic signal but never stores it (`set_signal_priority` is not called), so every alarm mask reports signal 0, the highest (found here, 2026-10-24; fixed upstream with the enum, which numbered lowest 3 and none 4: [#803](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/803), merged 2026-10-24, in the pin since) | alarms |
+| 14 | No learn mode for auxiliary control (operate an input to choose it), nor an answer to the Auxiliary Capabilities request ([#1048](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1048) open). When the pin brings it: a call to turn it on and a message with the input operated | auxiliary control |
 | 13 | The pool parser refuses a whole pool for one object of a type it doesn't read ([issue #10](https://github.com/chriskinal/SharpIsoTerm/issues/10), 2026-12-24). Graphics contexts (36) are read since [#1008](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1008), in the pin since 2026-12-27. Still refused: colour palettes (45; [#1105](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1105) open), animations (44; [#1109](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1109) open), external objects (41 to 43) and manufacturers' types (240 up; their length isn't known, so they can't simply be skipped). `get_supported_objects` lists only what is read: add each type there when the pin brings it | any pool |
 
 **In the VT client** (the implements' side, which aow-hatd and the example implement use):

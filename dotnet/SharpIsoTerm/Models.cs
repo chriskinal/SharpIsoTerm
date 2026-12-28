@@ -48,6 +48,11 @@ public sealed class VirtualTerminalOptions
     public byte LargeFonts { get; init; }
     /// <summary>Frames per clear-to-send and per DPO, received and sent (255). One for the bus.</summary>
     public byte PacketsPerCts { get; init; }
+    /// <summary>Auxiliary control, AUX-N (false): a joystick's inputs assigned to implements'
+    /// functions. On, the terminal also applies the assignments each implement prefers, so turn it on
+    /// only in a host that shows them (<see cref="VirtualTerminal.AuxiliaryChanged"/>) and lets the
+    /// operator undo them. Only the terminal with function instance 0 makes assignments.</summary>
+    public bool AuxiliaryControl { get; init; }
     /// <summary>How often the stack runs, at most this many milliseconds apart (5). Frames that
     /// arrive wake it at once.</summary>
     public int StepMilliseconds { get; init; }
@@ -89,6 +94,103 @@ public sealed record AudioSignal(ulong Name, int Activations, int FrequencyHz, i
 /// <summary>A picture the screens refer to by id, as RGBA (4 bytes a pixel, rows top first).</summary>
 public sealed record VtImage(uint Id, int Width, int Height, byte[] Rgba);
 
+/// <summary>An auxiliary function or input: its implement's NAME and its object id there. The id
+/// alone is not enough: two implements can use the same one.</summary>
+public readonly record struct AuxiliaryId(ulong Name, ushort ObjectId);
+
+/// <summary>What a function or an input is (ISO 11783-6 Table J.5). Only two of the same kind can
+/// be assigned to each other.</summary>
+public enum AuxiliaryKind
+{
+    /// <summary>A switch that stays where it is put.</summary>
+    LatchingSwitch = 0,
+    /// <summary>A dial or lever that stays where it is put.</summary>
+    Analogue = 1,
+    /// <summary>A push button.</summary>
+    MomentarySwitch = 2,
+    /// <summary>An axis that returns to its centre.</summary>
+    AnalogueToCentre = 3,
+    /// <summary>An axis that returns to 0 %.</summary>
+    AnalogueToZero = 4,
+    /// <summary>Three positions: latching both ways, momentary both ways, latching up only, or down only.</summary>
+    ThreeWayLatching = 5, ThreeWayMomentary = 6, ThreeWayLatchingUp = 7, ThreeWayLatchingDown = 8,
+    /// <summary>An axis with a latching switch at each end: returning to its centre, or staying put.</summary>
+    AnalogueToCentreWithSwitches = 9, AnalogueWithSwitches = 10,
+    /// <summary>Two axes at right angles: switches, staying put, or returning to the centre.</summary>
+    TwoAxisMomentary = 11, TwoAxisAnalogue = 12, TwoAxisAnalogueToCentre = 13,
+    /// <summary>An encoder that turns both ways without end.</summary>
+    Encoder = 14,
+}
+
+/// <summary>Where a function's assignment is.</summary>
+public enum AuxiliaryState
+{
+    Unassigned,
+    /// <summary>To <see cref="AuxiliaryFunction.Input"/>, confirmed by its implement.</summary>
+    Assigned,
+    /// <summary>The change to <see cref="AuxiliaryFunction.Wanted"/> is on its way.</summary>
+    Assigning,
+    Removing,
+    /// <summary>The last change (to <see cref="AuxiliaryFunction.Wanted"/>) was refused or not
+    /// answered. The function has no input now.</summary>
+    Failed,
+}
+
+/// <summary>One auxiliary function of an implement. Label: its text, if the pool gives it one (its
+/// graphic is in the <c>aux</c> message). Critical: needs an input that is. Restricted: takes only the
+/// input its implement prefers. Single: shares its input with no other function. Ready: it can be
+/// assigned (its implement has sent its preferred assignments). Input: the one its implement
+/// confirmed, never one only asked for.</summary>
+public sealed record AuxiliaryFunction(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Restricted, bool Single,
+    bool Ready, AuxiliaryState State, AuxiliaryId? Input, AuxiliaryId? Wanted);
+
+/// <summary>One auxiliary input: a joystick's button or axis. Critical: can drive a critical
+/// function. Single: drives one function at most. Ready: its unit is there and working.</summary>
+public sealed record AuxiliaryInput(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Single, bool Ready);
+
+/// <summary>Whether an assignment can be made, and if not, why.</summary>
+public enum AuxiliaryResult
+{
+    /// <summary>It can; from an assign or unassign call, it is on its way.</summary>
+    Ok = 0,
+    /// <summary>This terminal's function instance is not 0: only that one makes assignments.</summary>
+    NotPrimary = 1,
+    /// <summary><see cref="VirtualTerminalOptions.AuxiliaryControl"/> is false.</summary>
+    Off = 2,
+    /// <summary>The function's implement has not sent its preferred assignments yet.</summary>
+    NotReady = 3,
+    NoFunction = 4,
+    /// <summary>No such input, or its unit is not ready.</summary>
+    NoInput = 5,
+    KindMismatch = 6,
+    /// <summary>The function is critical, the input is not made for that.</summary>
+    Critical = 7,
+    /// <summary>The function takes only the input its implement prefers.</summary>
+    Restricted = 8,
+    /// <summary>The input drives another function, and one of the three does not share.</summary>
+    InUse = 9,
+}
+
+/// <summary>What became of a function's assignment.</summary>
+public enum AuxiliaryOutcome
+{
+    /// <summary>The implement confirmed the input.</summary>
+    Assigned,
+    /// <summary>The implement confirmed the removal.</summary>
+    Unassigned,
+    /// <summary>The implement refused.</summary>
+    Rejected,
+    /// <summary>The implement or the input unit did not answer (3 tries, 2 s apart), or the unit refused the input.</summary>
+    NotAvailable,
+    /// <summary>The terminal took it away: the input unit went, or a preferred assignment that can't be made.</summary>
+    Removed,
+    /// <summary>The function's implement went, or deleted its pool.</summary>
+    Lost,
+}
+
+/// <summary>An assignment's outcome. Input: the one confirmed, refused or taken away; null for a removal.</summary>
+public sealed record AuxiliaryEvent(AuxiliaryOutcome Outcome, AuxiliaryId Function, AuxiliaryId? Input);
+
 static class Messages
 {
     public static ulong Name(JsonElement e) => ulong.Parse(e.GetString()!, System.Globalization.NumberStyles.HexNumber);
@@ -123,6 +225,42 @@ static class Messages
                 a.GetProperty("priority").GetInt32(), a.GetProperty("signal").GetInt32()));
         return list;
     }
+
+    static AuxiliaryId? AuxId(JsonElement e) =>
+        e.ValueKind == JsonValueKind.Null ? null : new AuxiliaryId(Name(e.GetProperty("ws")), (ushort)e.GetProperty("o").GetInt32());
+
+    public static (List<AuxiliaryFunction> Functions, List<AuxiliaryInput> Inputs) Auxiliary(JsonElement root)
+    {
+        var functions = new List<AuxiliaryFunction>();
+        var inputs = new List<AuxiliaryInput>();
+        foreach (var f in root.GetProperty("functions").EnumerateArray())
+            functions.Add(new AuxiliaryFunction(AuxId(f)!.Value, f.GetProperty("label").GetString(), (AuxiliaryKind)f.GetProperty("kind").GetInt32(),
+                f.GetProperty("critical").GetBoolean(), f.GetProperty("restricted").GetBoolean(), f.GetProperty("single").GetBoolean(),
+                f.GetProperty("ready").GetBoolean(),
+                f.GetProperty("state").GetString() switch
+                {
+                    "assigned" => AuxiliaryState.Assigned,
+                    "assigning" => AuxiliaryState.Assigning,
+                    "removing" => AuxiliaryState.Removing,
+                    "failed" => AuxiliaryState.Failed,
+                    _ => AuxiliaryState.Unassigned,
+                },
+                AuxId(f.GetProperty("input")), AuxId(f.GetProperty("wanted"))));
+        foreach (var i in root.GetProperty("inputs").EnumerateArray())
+            inputs.Add(new AuxiliaryInput(AuxId(i)!.Value, i.GetProperty("label").GetString(), (AuxiliaryKind)i.GetProperty("kind").GetInt32(),
+                i.GetProperty("critical").GetBoolean(), i.GetProperty("single").GetBoolean(), i.GetProperty("ready").GetBoolean()));
+        return (functions, inputs);
+    }
+
+    public static AuxiliaryEvent AuxiliaryEvent(JsonElement root) => new(root.GetProperty("event").GetString() switch
+    {
+        "assigned" => AuxiliaryOutcome.Assigned,
+        "unassigned" => AuxiliaryOutcome.Unassigned,
+        "rejected" => AuxiliaryOutcome.Rejected,
+        "removed" => AuxiliaryOutcome.Removed,
+        "lost" => AuxiliaryOutcome.Lost,
+        _ => AuxiliaryOutcome.NotAvailable,
+    }, AuxId(root.GetProperty("function"))!.Value, AuxId(root.GetProperty("input")));
 
     public static AudioSignal Audio(JsonElement root) => new(Name(root.GetProperty("ws")), root.GetProperty("activations").GetInt32(),
         root.GetProperty("frequency").GetInt32(), root.GetProperty("on").GetInt32(), root.GetProperty("off").GetInt32());

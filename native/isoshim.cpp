@@ -94,13 +94,19 @@ class Terminal : public isobus::VirtualTerminalServer {
 public:
 	Terminal(std::shared_ptr<isobus::InternalControlFunction> cf, std::int32_t index, const isoshim_vt_config &config)
 	    : VirtualTerminalServer(std::move(cf)), index_(index), config_(config) {
-		// No auxiliary control yet: the host has no way to show or undo an assignment, so the server
-		// makes none from an implement's Preferred Assignment.
-		set_auxiliary_assignments_handled_by_application(true);
+		// Auxiliary control only for a host that asked for it: one that can't show or undo an
+		// assignment must not have the server make any from an implement's Preferred Assignment.
+		set_auxiliary_assignments_handled_by_application(config_.auxiliary == 0);
+		if (config_.auxiliary) {
+			auxHandle_ = get_on_auxiliary_assignment_event_dispatcher().add_listener(
+			  [this](const AuxiliaryAssignment &a, AuxiliaryAssignmentEvent event) { heardAux(a, event); });
+			renderer_.setAssigned([this](const WorkingSet &ws, std::uint16_t id) { return assignedTo(ws, id); });
+		}
 		if (g_host.image)
 			image_ = [index](std::uint32_t id, std::int32_t w, std::int32_t h, const std::uint8_t *rgba) { g_host.image(index, id, w, h, rgba); };
 		repaintHandle_ = get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<WorkingSet> ws) {
-			if (ws == activeWorkingSet) dirty_ = true;
+			if (ws == activeWorkingSet || config_.auxiliary) dirty_ = true; // a mask can show another's designator
+			auxDirty_ = true;
 		});
 		maskHandle_ = get_on_change_active_mask_event_dispatcher().add_listener(
 		  [this](std::shared_ptr<WorkingSet>, std::uint16_t, std::uint16_t) { dirty_ = true; });
@@ -240,8 +246,10 @@ public:
 		reportParsing();
 		flushOutbox();
 		followActive();
+		if (listChanged_) auxDirty_ = true; // cleared by the next line
 		reportWorkingSets();
 		reportAlarms();
+		if (config_.auxiliary) reportAux();
 		if (dirty_) {
 			dirty_ = false;
 			drawScreen();
@@ -261,6 +269,18 @@ public:
 			return true;
 		}
 		return false;
+	}
+
+	// ---- Auxiliary control (docs/API.md, the aux message) ----
+
+	int checkAux(std::uint64_t functionName, std::uint16_t function, std::uint64_t inputName, std::uint16_t input) const {
+		return static_cast<int>(check_auxiliary_assignment(named(functionName), function, named(inputName), input));
+	}
+	int assignAux(std::uint64_t functionName, std::uint16_t function, std::uint64_t inputName, std::uint16_t input) {
+		return static_cast<int>(assign_auxiliary_function(named(functionName), function, named(inputName), input));
+	}
+	int unassignAux(std::uint64_t functionName, std::uint16_t function) {
+		return static_cast<int>(unassign_auxiliary_function(named(functionName), function));
 	}
 
 	// Self-test: the data and alarm masks of the active implement's pool, and its working set object.
@@ -428,6 +448,184 @@ public:
 
 private:
 	void message(const std::string &json) const { ::message(index_, json); }
+
+	std::shared_ptr<WorkingSet> named(std::uint64_t name) const {
+		for (const auto &ws : managedWorkingSetList)
+			if (nameOf(ws) == name) return ws;
+		return nullptr;
+	}
+
+	// An auxiliary function or input: its working set's NAME and its object id. {0, 0xFFFF}: none.
+	using AuxId = std::pair<std::uint64_t, std::uint16_t>;
+	static constexpr AuxId NoAux{ 0, isobus::NULL_OBJECT_ID };
+	struct AuxFunction {
+		AuxId input = NoAux;  // the last input its implement confirmed, until that is removed or a change fails
+		bool waiting = false; // a change is on its way
+	};
+
+	static void auxId(isoshim::Json &json, const char *key, const AuxId &id) {
+		json.key(key);
+		if (id.second == isobus::NULL_OBJECT_ID) {
+			json.null();
+			return;
+		}
+		json.begin_object().key("ws").value(isoshim::hexName(id.first)).key("o").value(static_cast<int>(id.second)).end_object();
+	}
+
+	static AuxId inputOf(const AuxiliaryAssignment &a) { return a.inputWorkingSet ? AuxId{ nameOf(a.inputWorkingSet), a.inputObjectID } : NoAux; }
+
+	// The outcome of a change. Upstream's own list has the input asked for, refused or not; here
+	// only a confirmed one counts. After anything else the function has none: the server removes
+	// the old input before it asks for the new one, and disables an input nothing confirmed uses.
+	void heardAux(const AuxiliaryAssignment &a, AuxiliaryAssignmentEvent event) {
+		const AuxId function{ nameOf(a.functionWorkingSet), a.functionObjectID };
+		const char *text = "notAvailable";
+		switch (event) {
+			case AuxiliaryAssignmentEvent::Assigned: text = "assigned"; break;
+			case AuxiliaryAssignmentEvent::Unassigned: text = "unassigned"; break;
+			case AuxiliaryAssignmentEvent::Removed: text = "removed"; break;
+			case AuxiliaryAssignmentEvent::Rejected: text = "rejected"; break;
+			case AuxiliaryAssignmentEvent::NotAvailable: break;
+		}
+		aux_[function].input = event == AuxiliaryAssignmentEvent::Assigned ? inputOf(a) : NoAux;
+		auxEvent(text, function, inputOf(a));
+	}
+
+	// Sent after the aux message that shows it (reportAux).
+	void auxEvent(const char *event, const AuxId &function, const AuxId &input) {
+		isoshim::Json json;
+		json.begin_object().key("type").value("auxEvent").key("event").value(event);
+		auxId(json, "function", function);
+		auxId(json, "input", input);
+		json.end_object();
+		auxEvents_.push_back(json.str());
+		auxDirty_ = true;
+		dirty_ = true;
+	}
+
+	// For a mask's pointers: the input a function has, or the first function an input drives.
+	std::pair<std::shared_ptr<WorkingSet>, std::uint16_t> assignedTo(const WorkingSet &ws, std::uint16_t id) const {
+		const auto cf = ws.get_control_function();
+		const AuxId self{ cf ? cf->get_NAME().get_full_name() : 0, id };
+		for (const auto &entry : aux_) {
+			if (entry.second.input == NoAux) continue;
+			if (entry.first == self) return { named(entry.second.input.first), entry.second.input.second };
+			if (entry.second.input == self) return { named(entry.first.first), entry.first.second };
+		}
+		return { nullptr, isobus::NULL_OBJECT_ID };
+	}
+
+	// Every auxiliary function and input of the implements connected, with what each function is
+	// assigned to, sent on change; then the outcomes since the last step.
+	void reportAux() {
+		std::map<AuxId, AuxiliaryAssignment> now;
+		for (const auto &a : get_auxiliary_assignments()) now[{ nameOf(a.functionWorkingSet), a.functionObjectID }] = a;
+		// A function whose implement went (or its pool): upstream forgets it without an event.
+		for (auto it = aux_.begin(); it != aux_.end();) {
+			if (now.count(it->first)) {
+				++it;
+				continue;
+			}
+			if (it->second.waiting || it->second.input != NoAux) auxEvent("lost", it->first, it->second.input);
+			it = aux_.erase(it);
+		}
+		std::string state; // what can change without an event or a repaint
+		for (const auto &entry : now) {
+			const auto &a = entry.second;
+			auto &function = aux_[entry.first];
+			const auto wanted = inputOf(a);
+			function.waiting = !a.isAcknowledged && !a.hasFailed && (wanted != NoAux || function.input != NoAux);
+			state += isoshim::hexName(entry.first.first) + std::to_string(entry.first.second) + isoshim::hexName(wanted.first) +
+			  std::to_string(wanted.second) + (a.hasFailed ? "f" : function.waiting ? "w" : ".");
+		}
+		for (const auto &ws : managedWorkingSetList)
+			state += ws->get_is_auxiliary_input_ready() ? "r" : ws->get_was_preferred_assignment_received() ? "p" : "-";
+		if (auxDirty_ || state != auxState_ || managedWorkingSetList.size() != auxCount_) {
+			auxDirty_ = false;
+			auxState_ = state;
+			auxCount_ = managedWorkingSetList.size();
+			const auto list = auxList(now);
+			if (list != lastAux_) {
+				lastAux_ = list;
+				message(list);
+			}
+		}
+		std::vector<std::string> events;
+		events.swap(auxEvents_);
+		for (const auto &event : events) message(event);
+	}
+
+	std::string auxList(const std::map<AuxId, AuxiliaryAssignment> &now) {
+		using Type = isobus::VirtualTerminalObjectType;
+		using Function = isobus::AuxiliaryFunctionType2;
+		using Input = isobus::AuxiliaryInputType2;
+		isoshim::Json json;
+		json.begin_object().key("type").value("aux").key("w").value(static_cast<int>(config_.key_width)).key("h").value(static_cast<int>(config_.key_height));
+		for (const Type type : { Type::AuxiliaryFunctionType2, Type::AuxiliaryInputType2 }) {
+			json.key(type == Type::AuxiliaryFunctionType2 ? "functions" : "inputs").begin_array();
+			for (const auto &ws : managedWorkingSetList) {
+				if (!workingSetObject(ws)) continue;
+				for (const auto &entry : ws->get_object_tree()) {
+					if (!entry.second || entry.second->get_object_type() != type) continue;
+					const AuxId id{ nameOf(ws), entry.first };
+					json.begin_object().key("ws").value(isoshim::hexName(id.first)).key("o").value(static_cast<int>(id.second));
+					json.key("label");
+					const auto label = labelOf(ws, entry.first);
+					if (label.empty())
+						json.null();
+					else
+						json.value(label);
+					if (type == Type::AuxiliaryFunctionType2) {
+						const auto f = std::static_pointer_cast<Function>(entry.second);
+						json.key("kind").value(static_cast<int>(f->get_function_type()));
+						json.key("critical").value(f->get_function_attribute(Function::CriticalControl));
+						json.key("restricted").value(f->get_function_attribute(Function::AssignmentRestriction));
+						json.key("single").value(f->get_function_attribute(Function::SingleAssignment));
+						json.key("ready").value(ws->get_was_preferred_assignment_received() && config_.function_instance == 0);
+						const auto at = now.find(id);
+						const auto known = aux_.find(id);
+						const AuxId input = known == aux_.end() ? NoAux : known->second.input;
+						const AuxId wanted = at == now.end() ? NoAux : inputOf(at->second);
+						const char *text = input == NoAux ? "unassigned" : "assigned";
+						if (at != now.end() && at->second.hasFailed)
+							text = "failed";
+						else if (known != aux_.end() && known->second.waiting)
+							text = wanted == NoAux ? "removing" : "assigning";
+						json.key("state").value(text);
+						auxId(json, "input", input);
+						auxId(json, "wanted", at != now.end() && (at->second.hasFailed || known->second.waiting) ? wanted : NoAux);
+					} else {
+						const auto i = std::static_pointer_cast<Input>(entry.second);
+						json.key("kind").value(static_cast<int>(i->get_function_type()));
+						json.key("critical").value(i->get_function_attribute(Input::CriticalControl));
+						json.key("single").value(i->get_function_attribute(Input::SingleAssignment));
+						json.key("ready").value(ws->get_is_auxiliary_input_ready());
+					}
+					renderer_.designator(json, *ws, entry.first, image_);
+					json.end_object();
+				}
+			}
+			json.end_array();
+		}
+		json.end_object();
+		return json.str();
+	}
+
+	// The text a pool's Object Label Reference List gives an object; empty: none.
+	static std::string labelOf(const std::shared_ptr<WorkingSet> &ws, std::uint16_t id) {
+		using Type = isobus::VirtualTerminalObjectType;
+		for (const auto &entry : ws->get_object_tree()) {
+			if (!entry.second || entry.second->get_object_type() != Type::ObjectLabelRefrenceList) continue;
+			const auto label = std::static_pointer_cast<isobus::ObjectLabelReferenceList>(entry.second)->get_label(id);
+			if (!label) continue;
+			const auto text = find(ws, label->get_string_variable_id());
+			if (!text || text->get_object_type() != Type::StringVariable) continue;
+			auto value = isoshim::utf8(std::static_pointer_cast<isobus::StringVariable>(text)->get_value());
+			while (!value.empty() && value.back() == ' ') value.pop_back();
+			return value;
+		}
+		return {};
+	}
 
 	static void onAddressed(const isobus::CANMessage &m, void *parent) {
 		auto *self = static_cast<Terminal *>(parent);
@@ -698,9 +896,14 @@ private:
 	isoshim::Renderer renderer_;
 	std::deque<std::pair<std::uint32_t, std::function<bool()>>> outbox_;
 	std::string lastAlarms_;
+	std::map<AuxId, AuxFunction> aux_;
+	std::vector<std::string> auxEvents_;
+	std::string auxState_, lastAux_;
+	std::size_t auxCount_ = 0;
+	bool auxDirty_ = true;
 	std::shared_ptr<WorkingSet> openWs_;
 	std::uint16_t openId_ = isobus::NULL_OBJECT_ID;
-	isobus::EventCallbackHandle repaintHandle_, maskHandle_, keyMaskHandle_, focusHandle_;
+	isobus::EventCallbackHandle repaintHandle_, maskHandle_, keyMaskHandle_, focusHandle_, auxHandle_;
 };
 
 // The terminals, in the host's order, each with its control function.
@@ -715,12 +918,21 @@ std::vector<Server> g_servers;
 struct TestImplement {
 	std::int32_t terminal;
 	std::shared_ptr<isobus::InternalControlFunction> cf;
-	std::shared_ptr<isobus::PartneredControlFunction> partner;
+	std::shared_ptr<isobus::PartneredControlFunction> partner; // shared by the implements of one terminal
 	std::shared_ptr<isobus::VirtualTerminalClient> client;
 	std::vector<std::uint8_t> pool;
 	bool reported = false;
 };
 std::vector<std::unique_ptr<TestImplement>> g_implements;
+
+// isoshim_aux_result is upstream's, number for number.
+using AuxResult = isobus::VirtualTerminalServer::AuxiliaryAssignmentResult;
+static_assert(static_cast<int>(AuxResult::Allowed) == ISOSHIM_AUX_OK && static_cast<int>(AuxResult::NotPrimaryVT) == ISOSHIM_AUX_NOT_PRIMARY &&
+              static_cast<int>(AuxResult::HandledByApplication) == ISOSHIM_AUX_OFF && static_cast<int>(AuxResult::NoPreferredAssignment) == ISOSHIM_AUX_NOT_READY &&
+              static_cast<int>(AuxResult::InvalidFunction) == ISOSHIM_AUX_NO_FUNCTION && static_cast<int>(AuxResult::InvalidInput) == ISOSHIM_AUX_NO_INPUT &&
+              static_cast<int>(AuxResult::TypeMismatch) == ISOSHIM_AUX_TYPE_MISMATCH && static_cast<int>(AuxResult::CriticalControl) == ISOSHIM_AUX_CRITICAL &&
+              static_cast<int>(AuxResult::AssignmentRestriction) == ISOSHIM_AUX_RESTRICTED && static_cast<int>(AuxResult::SingleAssignment) == ISOSHIM_AUX_SINGLE,
+              "upstream's assignment results changed");
 
 Terminal *terminalAt(std::int32_t index) {
 	return index >= 0 && index < static_cast<std::int32_t>(g_servers.size()) ? g_servers[index].terminal.get() : nullptr;
@@ -766,6 +978,80 @@ void orDefault(T &field, T value) {
 	if (field == 0) field = value;
 }
 
+// Self-test: a test implement. auxInputs null: without auxiliary control; empty: its pool has
+// auxiliary functions; else an input unit with these inputs.
+std::int32_t addImplement(std::int32_t terminal, const std::uint8_t *pool, std::int32_t poolLen, const std::vector<std::uint16_t> *auxInputs) {
+	if (!terminalAt(terminal) || !pool || poolLen <= 0) return -1;
+	const auto index = static_cast<std::int32_t>(g_implements.size());
+	auto implement = std::make_unique<TestImplement>();
+	auto *self = implement.get();
+	self->terminal = terminal;
+	self->pool.assign(pool, pool + poolLen);
+	g_channels = 2;
+	self->cf = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(
+	  makeName(isobus::NAME::Function::SteeringControl, static_cast<std::uint32_t>(2 + index), 1407, 0), 1);
+	// Its terminal: a VT with that terminal's function instance.
+	const auto vtName = g_servers[terminal].cf->get_NAME();
+	const isobus::NAMEFilter vt(isobus::NAME::NAMEParameters::FunctionCode,
+	                            static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal));
+	const isobus::NAMEFilter instance(isobus::NAME::NAMEParameters::FunctionInstance, vtName.get_function_instance());
+	for (const auto &other : g_implements)
+		if (other->terminal == terminal) self->partner = other->partner;
+	if (!self->partner) self->partner = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(1, { vt, instance });
+	self->client = std::make_shared<isobus::VirtualTerminalClient>(self->partner, self->cf);
+	self->client->set_object_pool(0, self->pool.data(), static_cast<std::uint32_t>(self->pool.size()),
+	                              isobus::IOPFileInterface::hash_object_pool_to_version(self->pool));
+	// The example's behaviour: the alarm soft key (5000) shows the alarm mask (2000).
+	self->client->get_vt_soft_key_event_dispatcher().add_listener([self](const isobus::VirtualTerminalClient::VTKeyEvent &e) {
+		if (e.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased && e.objectID == 5000)
+			self->client->send_change_active_mask(0, 2000);
+	});
+	// What the implement hears of the operator's input, for the self-test to check, under its
+	// terminal: {"type":"implement","event":"select"|"esc"|"number"|"string"|"key","o":id,...}
+	const auto heard = [](const char *event, std::uint16_t id) {
+		auto json = std::make_shared<isoshim::Json>();
+		json->begin_object().key("type").value("implement").key("event").value(event).key("o").value(static_cast<int>(id));
+		return json;
+	};
+	self->client->get_vt_select_input_object_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTSelectInputObjectEvent &e) {
+		auto json = heard("select", e.objectID);
+		json->key("selected").value(e.objectSelected).key("open").value(e.objectOpenForInput).end_object();
+		message(terminal, json->str());
+	});
+	const auto key = [heard, terminal](const isobus::VirtualTerminalClient::VTKeyEvent &e) {
+		auto json = heard("key", e.objectID);
+		json->key("state").value(static_cast<int>(e.keyEvent)).end_object(); // 0 released .. 3 aborted
+		message(terminal, json->str());
+	};
+	self->client->get_vt_soft_key_event_dispatcher().add_listener(key);
+	self->client->get_vt_button_event_dispatcher().add_listener(key);
+	self->client->get_vt_esc_message_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTESCMessageEvent &e) {
+		auto json = heard("esc", e.objectID);
+		json->end_object();
+		message(terminal, json->str());
+	});
+	self->client->get_vt_change_numeric_value_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &e) {
+		auto json = heard("number", e.objectID);
+		json->key("value").value(static_cast<double>(e.value)).end_object();
+		message(terminal, json->str());
+	});
+	self->client->get_vt_change_string_value_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTChangeStringValueEvent &e) {
+		auto json = heard("string", e.objectID);
+		json->key("value").value(isoshim::utf8(e.value)).end_object();
+		message(terminal, json->str());
+	});
+	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(
+	  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardResponse, self);
+	if (auxInputs) {
+		self->client->set_auxiliary_functions_enabled(auxInputs->empty());
+		if (!auxInputs->empty()) self->client->set_auxiliary_input_model_identification_code(1);
+		for (const auto id : *auxInputs) self->client->add_auxiliary_input_object_id(id);
+	}
+	self->client->initialize(false); // updated from isoshim_step, not its own thread
+	g_implements.push_back(std::move(implement));
+	return index;
+}
+
 } // namespace
 
 // The stack's hardware hooks: frames out are queued for the end of the step.
@@ -779,7 +1065,7 @@ bool send_can_message_frame_to_hardware(const CANMessageFrame &frame) {
 
 extern "C" {
 
-int32_t isoshim_version(void) { return 6; }
+int32_t isoshim_version(void) { return 7; }
 
 int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *host) {
 	if (!configs || count < 1 || count > ISOSHIM_MAX_TERMINALS || !host || !host->send || !host->event || !host->message) return -1;
@@ -829,68 +1115,13 @@ int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const 
 }
 
 int32_t isoshim_test_implement(int32_t terminal, const uint8_t *pool, int32_t poolLen) {
-	if (!terminalAt(terminal) || !pool || poolLen <= 0) return -1;
-	const auto index = static_cast<std::int32_t>(g_implements.size());
-	auto implement = std::make_unique<TestImplement>();
-	auto *self = implement.get();
-	self->terminal = terminal;
-	self->pool.assign(pool, pool + poolLen);
-	g_channels = 2;
-	self->cf = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(
-	  makeName(isobus::NAME::Function::SteeringControl, static_cast<std::uint32_t>(2 + index), 1407, 0), 1);
-	// Its terminal: a VT with that terminal's function instance.
-	const auto vtName = g_servers[terminal].cf->get_NAME();
-	const isobus::NAMEFilter vt(isobus::NAME::NAMEParameters::FunctionCode,
-	                            static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal));
-	const isobus::NAMEFilter instance(isobus::NAME::NAMEParameters::FunctionInstance, vtName.get_function_instance());
-	self->partner = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(1, { vt, instance });
-	self->client = std::make_shared<isobus::VirtualTerminalClient>(self->partner, self->cf);
-	self->client->set_object_pool(0, self->pool.data(), static_cast<std::uint32_t>(self->pool.size()),
-	                              isobus::IOPFileInterface::hash_object_pool_to_version(self->pool));
-	// The example's behaviour: the alarm soft key (5000) shows the alarm mask (2000).
-	self->client->get_vt_soft_key_event_dispatcher().add_listener([self](const isobus::VirtualTerminalClient::VTKeyEvent &e) {
-		if (e.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased && e.objectID == 5000)
-			self->client->send_change_active_mask(0, 2000);
-	});
-	// What the implement hears of the operator's input, for the self-test to check, under its
-	// terminal: {"type":"implement","event":"select"|"esc"|"number"|"string"|"key","o":id,...}
-	const auto heard = [](const char *event, std::uint16_t id) {
-		auto json = std::make_shared<isoshim::Json>();
-		json->begin_object().key("type").value("implement").key("event").value(event).key("o").value(static_cast<int>(id));
-		return json;
-	};
-	self->client->get_vt_select_input_object_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTSelectInputObjectEvent &e) {
-		auto json = heard("select", e.objectID);
-		json->key("selected").value(e.objectSelected).key("open").value(e.objectOpenForInput).end_object();
-		message(terminal, json->str());
-	});
-	const auto key = [heard, terminal](const isobus::VirtualTerminalClient::VTKeyEvent &e) {
-		auto json = heard("key", e.objectID);
-		json->key("state").value(static_cast<int>(e.keyEvent)).end_object(); // 0 released .. 3 aborted
-		message(terminal, json->str());
-	};
-	self->client->get_vt_soft_key_event_dispatcher().add_listener(key);
-	self->client->get_vt_button_event_dispatcher().add_listener(key);
-	self->client->get_vt_esc_message_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTESCMessageEvent &e) {
-		auto json = heard("esc", e.objectID);
-		json->end_object();
-		message(terminal, json->str());
-	});
-	self->client->get_vt_change_numeric_value_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &e) {
-		auto json = heard("number", e.objectID);
-		json->key("value").value(static_cast<double>(e.value)).end_object();
-		message(terminal, json->str());
-	});
-	self->client->get_vt_change_string_value_event_dispatcher().add_listener([heard, terminal](const isobus::VirtualTerminalClient::VTChangeStringValueEvent &e) {
-		auto json = heard("string", e.objectID);
-		json->key("value").value(isoshim::utf8(e.value)).end_object();
-		message(terminal, json->str());
-	});
-	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(
-	  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU), heardResponse, self);
-	self->client->initialize(false); // updated from isoshim_step, not its own thread
-	g_implements.push_back(std::move(implement));
-	return index;
+	return addImplement(terminal, pool, poolLen, nullptr);
+}
+
+int32_t isoshim_test_aux_implement(int32_t terminal, const uint8_t *pool, int32_t poolLen, const uint16_t *inputs, int32_t inputCount) {
+	if (inputCount < 0 || (inputCount > 0 && !inputs)) return -1;
+	const std::vector<std::uint16_t> ids(inputs, inputs + inputCount);
+	return addImplement(terminal, pool, poolLen, &ids);
 }
 
 int32_t isoshim_test_masks(int32_t terminal, uint16_t *ids, int32_t max) {
@@ -1017,6 +1248,21 @@ int32_t isoshim_set_string(int32_t terminal, uint16_t objectId, const char *utf8
 	return result;
 }
 
+int32_t isoshim_aux_check(int32_t terminal, uint64_t functionName, uint16_t functionId, uint64_t inputName, uint16_t inputId) {
+	const auto t = terminalAt(terminal);
+	return t ? t->checkAux(functionName, functionId, inputName, inputId) : ISOSHIM_AUX_NO_TERMINAL;
+}
+
+int32_t isoshim_aux_assign(int32_t terminal, uint64_t functionName, uint16_t functionId, uint64_t inputName, uint16_t inputId) {
+	const auto t = terminalAt(terminal);
+	return t ? t->assignAux(functionName, functionId, inputName, inputId) : ISOSHIM_AUX_NO_TERMINAL;
+}
+
+int32_t isoshim_aux_unassign(int32_t terminal, uint64_t functionName, uint16_t functionId) {
+	const auto t = terminalAt(terminal);
+	return t ? t->unassignAux(functionName, functionId) : ISOSHIM_AUX_NO_TERMINAL;
+}
+
 int32_t isoshim_link_up(void) {
 	if (g_servers.empty()) return 0;
 	// Each terminal's own claim first: one sent while the link was down never reached the
@@ -1068,8 +1314,10 @@ void isoshim_stop(void) {
 		implement->client.reset();
 	}
 	for (auto &server : g_servers) server.terminal.reset(); // joins any parsing thread
+	std::set<const void *> partners;
 	for (const auto &implement : g_implements) {
-		isobus::CANNetworkManager::CANNetwork.deactivate_control_function(implement->partner);
+		if (partners.insert(implement->partner.get()).second)
+			isobus::CANNetworkManager::CANNetwork.deactivate_control_function(implement->partner);
 		isobus::CANNetworkManager::CANNetwork.deactivate_control_function(implement->cf);
 	}
 	for (const auto &server : g_servers) isobus::CANNetworkManager::CANNetwork.deactivate_control_function(server.cf);

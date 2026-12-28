@@ -43,7 +43,7 @@ enum isoshim_event {
 };
 // From isoshim_step, on the caller's thread; terminal: the one it concerns.
 typedef void (*isoshim_event_fn)(int32_t terminal, int32_t kind, int32_t a, int32_t b);
-// A JSON object, UTF-8, "type" first: workingSets, screen (docs/API.md). Valid during the call.
+// A JSON object, UTF-8, "type" first: workingSets, screen, aux (docs/API.md). Valid during the call.
 typedef void (*isoshim_message_fn)(int32_t terminal, const char *json, int32_t len);
 // A picture, once per terminal, before the first screen that refers to it: width x height RGBA,
 // row by row. Ids are unique across the terminals.
@@ -92,12 +92,13 @@ typedef struct isoshim_vt_config {
 	uint8_t small_fonts;      // supported font bitfields (ISO 11783-6 Get Text Font Data): 0xFF
 	uint8_t large_fonts;      // 0xFF
 	uint8_t packets_per_cts;  // frames per clear-to-send and per DPO, received and sent: 255 (the first terminal's, for all)
-	uint8_t reserved[3];
+	uint8_t auxiliary;        // 1: auxiliary control (AUX-N), see isoshim_aux_assign: 0, off
+	uint8_t reserved[2];
 } isoshim_vt_config;
 
 #define ISOSHIM_MAX_TERMINALS 4
 
-ISOSHIM_API int32_t isoshim_version(void); // 6
+ISOSHIM_API int32_t isoshim_version(void); // 7
 // count terminals, configs[0] .. configs[count - 1]. 0: started. -1: bad arguments (count outside 1
 // to ISOSHIM_MAX_TERMINALS, two with the same NAME), -2: already running.
 ISOSHIM_API int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *host);
@@ -105,6 +106,9 @@ ISOSHIM_API int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t c
 // partner filter on its function instance); after isoshim_vt_start. Returns which implement it is
 // (0, 1, ... in the order added), or -1.
 ISOSHIM_API int32_t isoshim_test_implement(int32_t terminal, const uint8_t *pool, int32_t poolLen);
+// Self-test only: the same with auxiliary control: an input unit with these inputs of its pool, or
+// (inputCount 0) an implement whose pool has functions.
+ISOSHIM_API int32_t isoshim_test_aux_implement(int32_t terminal, const uint8_t *pool, int32_t poolLen, const uint16_t *inputs, int32_t inputCount);
 // Self-test only: the data and alarm mask IDs in the pool of the implement a terminal shows (up to
 // max of them written; returns how many there are), and a test implement asking for one of its
 // own to be shown.
@@ -151,6 +155,33 @@ ISOSHIM_API int32_t isoshim_set_number(int32_t terminal, uint16_t objectId, uint
 ISOSHIM_API int32_t isoshim_set_string(int32_t terminal, uint16_t objectId, const char *utf8, int32_t len);
 // Abandon the open field (VT ESC). 1: one was open.
 ISOSHIM_API int32_t isoshim_escape(int32_t terminal);
+
+// Auxiliary control (AUX-N, ISO 11783-6 Annex J): which input (a joystick's button or axis) drives
+// which function of an implement. Off unless the terminal's config has auxiliary 1, and then only
+// the terminal with function instance 0 makes assignments. On, the terminal also applies each
+// implement's own Preferred Assignment, so a host that turns it on has to show the assignments
+// (the aux message) and let the operator undo them. A function or an input is named by its
+// implement's NAME and its object id: ids alone are only unique within one pool.
+enum isoshim_aux_result {
+	ISOSHIM_AUX_OK = 0,             // allowed; for assign and unassign: under way, an auxEvent message has the outcome
+	ISOSHIM_AUX_NOT_PRIMARY = 1,    // this terminal's function instance is not 0
+	ISOSHIM_AUX_OFF = 2,            // auxiliary is 0 in its config
+	ISOSHIM_AUX_NOT_READY = 3,      // the function's implement has not sent its Preferred Assignment yet
+	ISOSHIM_AUX_NO_FUNCTION = 4,    // no such function
+	ISOSHIM_AUX_NO_INPUT = 5,       // no such input, or its unit is not ready
+	ISOSHIM_AUX_TYPE_MISMATCH = 6,  // the function and the input are of different kinds
+	ISOSHIM_AUX_CRITICAL = 7,       // the function needs an input made for critical functions
+	ISOSHIM_AUX_RESTRICTED = 8,     // the function takes only its implement's preferred input
+	ISOSHIM_AUX_SINGLE = 9,         // the input is in use, and it or a function takes no sharing
+	ISOSHIM_AUX_NO_TERMINAL = -1,   // no such terminal
+};
+// Whether this could be assigned now. Returns an isoshim_aux_result, as the two below.
+ISOSHIM_API int32_t isoshim_aux_check(int32_t terminal, uint64_t functionName, uint16_t functionId, uint64_t inputName, uint16_t inputId);
+// Assigns the function to the input, in place of the one it has. The implement is asked at the
+// next step; an unanswered request is tried 3 times, 2 s apart.
+ISOSHIM_API int32_t isoshim_aux_assign(int32_t terminal, uint64_t functionName, uint16_t functionId, uint64_t inputName, uint16_t inputId);
+// Removes the function's assignment.
+ISOSHIM_API int32_t isoshim_aux_unassign(int32_t terminal, uint64_t functionName, uint16_t functionId);
 
 // The link to the bus is up (again): each terminal sends its own address claim again (if it has
 // an address), then every control function is asked for theirs. Both can go out at start before the

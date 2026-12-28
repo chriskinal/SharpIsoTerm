@@ -126,6 +126,7 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
                 KeyWidth = options.KeyWidth, KeyHeight = options.KeyHeight, PhysicalKeys = options.PhysicalKeys,
                 VirtualKeys = options.VirtualKeys, NavigationKeys = options.NavigationKeys, Version = options.Version,
                 SmallFonts = options.SmallFonts, LargeFonts = options.LargeFonts, PacketsPerCts = options.PacketsPerCts,
+                Auxiliary = (byte)(options.AuxiliaryControl ? 1 : 0),
             };
         var host = new Host
         {
@@ -348,6 +349,19 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
             {
                 using var doc = JsonDocument.Parse(text);
                 vt.RaiseVolume(Messages.Name(doc.RootElement.GetProperty("ws")), doc.RootElement.GetProperty("percent").GetInt32());
+            });
+        else if (text.StartsWith("{\"type\":\"aux\"") && vt.HasAuxiliaryListener)
+            Raise(() =>
+            {
+                using var doc = JsonDocument.Parse(text);
+                var (functions, inputs) = Messages.Auxiliary(doc.RootElement);
+                vt.RaiseAuxiliaryChanged(functions, inputs);
+            });
+        else if (text.StartsWith("{\"type\":\"auxEvent\"") && vt.HasAuxiliaryAssignmentListener)
+            Raise(() =>
+            {
+                using var doc = JsonDocument.Parse(text);
+                vt.RaiseAuxiliaryAssignment(Messages.AuxiliaryEvent(doc.RootElement));
             });
         else if (text.StartsWith("{\"type\":\"identify\""))
             Raise(vt.RaiseIdentify);

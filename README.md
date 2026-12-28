@@ -9,7 +9,7 @@ SocketCAN interface, a USB adapter, or a CAN-to-network gateway over TCP or Wi-F
 **Status:** a virtual terminal for AgOpenWeb's VT card ([docs/API.md](docs/API.md)): a
 configuration, stored pool versions, the connected implements, the active screen as a draw list
 that a page paints ([painter/vtpaint.js](painter/vtpaint.js)), soft keys, buttons, input fields,
-alarms and audio, one to four terminals on one bus (as several displays in one cab); in C#
+alarms and audio, auxiliary control (AUX-N), one to four terminals on one bus (as several displays in one cab); in C#
 `VirtualTerminalStack` and its `VirtualTerminal`s, packaged with the native libraries
 (`SharpIsoTerm`). Built against upstream HEAD. The first surface (the spike) passed
 on a Mac, a Galaxy Tab S7 FE (Android 14) and an iPad Pro (iPadOS 17.7, full AOT), in process and
@@ -123,7 +123,7 @@ can drop.
 ## Test
 
 **Self-test** (no bus): `IsoShimSpike.RunAll` puts a terminal and an implement in one process,
-C# carrying every frame between them. Thirteen runs: an upload of upstream's VT3 example pool
+C# carrying every frame between them. Fourteen runs: an upload of upstream's VT3 example pool
 (150 kB) at 16 and at 255 frames per clear-to-send, each ending in a soft key round trip and
 storing the pool; a stop the moment the pool starts parsing; a full run after it; and one where
 the implement loads the stored pool instead of uploading. It checks that both masks were drawn
@@ -140,12 +140,14 @@ up at once and both take input, and Identify VT reaches both. The tenth drives t
 second loads the pool the first stored), input results, a call from inside a handler, stop from
 either thread, every event on the stack's one thread, events reaching the right one of two
 terminals, and a soft key held down repeated as held every 200 ms (none while the link is down, an
-abort when it is back). The eleventh puts `AowLink` between the terminal and the
+abort when it is back). The eleventh assigns auxiliary functions: two implements with one pool and
+a joystick, all with the same object ids (`testpools/aux.py`), an answer turned into a refusal, one
+swallowed, an implement cut off during an assignment, and the joystick cut off. The twelfth puts `AowLink` between the terminal and the
 implement, through a scripted gateway on loopback: the hello, the pool over the link, a gateway
 gone silent (dropped after 1 s, back at once), refusals while busy, and a soft key held when the
-link went, aborted when it is back. The twelfth does the same through a simulated slcan adapter
+link went, aborted when it is back. The thirteenth does the same through a simulated slcan adapter
 (`SlcanLink`): its setup commands, frames as slcan text, replies and junk lines ignored, an
-unplug and a replug. The thirteenth reads mDNS answers built as responders write them
+unplug and a replug. The fourteenth reads mDNS answers built as responders write them
 (`AowLinkBrowser`, desktop and Android): compressed names, answers in pieces, a goodbye, other
 services, and damaged answers refused.
 

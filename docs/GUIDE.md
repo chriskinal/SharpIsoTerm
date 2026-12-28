@@ -282,6 +282,7 @@ to the page unchanged; the others are also raised as typed events for the host.
 | `workingSets` | An implement came, went, or its pool progressed | An implement switcher, upload progress (also `WorkingSetsChanged`) |
 | `alarms` | An implement raised or cleared an alarm mask | An alarm banner (also `AlarmsChanged`) |
 | `audio`, `volume` | An implement asked for a sound | Play it (also `Audio`, `Volume`) |
+| `aux`, `auxEvent` | With `AuxiliaryControl`: the functions, inputs and assignments changed; what became of a change | An assignment page (also `AuxiliaryChanged`, `AuxiliaryAssignment`) |
 | `identify` | An implement asked the terminals to show their numbers | Show this terminal's for about 3 s (also `Identify`) |
 
 Pictures come separately through `vt.Image`, once each and before the first screen that uses
@@ -394,6 +395,39 @@ connected to that terminal, each with its address, pool state (`Waiting`, `Trans
 first selectable implement whose pool is ready is shown by itself. An implement whose
 `Selectable` is false asks not to be offered to the operator.
 
+## Auxiliary control
+
+A joystick or switch box on the bus brings inputs, an implement brings functions ("fold the
+boom"), and the terminal is where the operator says which input drives which function (ISO 11783-6
+Annex J, AUX-N). Afterwards they talk to each other directly; the terminal only keeps the assignments.
+
+It is off by default. With `AuxiliaryControl = true` the terminal also applies the assignments an
+implement remembers (its preferred ones) when it connects. So turn it on only once your
+application shows the assignments and can remove them: an input that moves a machine must never be
+assigned without the operator being able to see it.
+
+```csharp
+vt.AuxiliaryChanged += (functions, inputs) => ShowAssignments(functions, inputs);
+vt.AuxiliaryAssignment += e => { if (e.Outcome != AuxiliaryOutcome.Assigned) Tell(e); };
+// The operator picked a function, then an input:
+var result = await vt.AssignAuxiliaryAsync(function.Id, input.Id);
+if (result != AuxiliaryResult.Ok) ShowWhyNot(result);   // else the event has the outcome
+```
+
+- **Name things by `AuxiliaryId`**, the implement's NAME and the object id together. Two implements
+  of one make have the same object ids.
+- **Show the designator.** Most pools give no text label; the `aux` message has each function's and
+  input's own picture as a draw list (`vtPaintItems`, as for a soft key).
+- **Show `Input`, not what was asked for.** It is what the implement confirmed. During a move it
+  stays the old one (`Assigning`), and a refusal or no answer ends in `Failed` with no input: the
+  terminal has to remove the old input first. To go back, assign the old one again.
+- **Offer what fits**: the same `Kind`, inputs that are `Ready`; `CheckAuxiliaryAsync` knows the rest
+  of the rules.
+- An input unit that goes silent for 300 ms loses its assignments (`Removed`), as the standard says.
+  When it is back, the operator or the implement's preferred assignments assign it again.
+- Only the terminal with function instance 0 makes assignments, and only between implements
+  connected to it.
+
 ## Alarms and sound
 
 `AlarmsChanged` lists every implement showing an alarm mask, shown on screen or not, each with
@@ -465,7 +499,10 @@ errors.
   (`PoolRejected`, with the object's id): the implement uploads to the end and never opens. The
   terminal leaves them out when an implement asks what it supports (Get Supported Objects), but
   not every implement asks.
-- **Auxiliary control** (joysticks assigned to implement functions) is not supported.
+- **Auxiliary control** has no learn mode yet (operate an input to choose it): the operator picks it
+  from the list. It waits for upstream's
+  [#1048](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1048). Older AUX-O (type 1)
+  functions and inputs are not listed.
 - A mask an implement locks while it changes it (Lock/Unlock Mask) is not held still: the changes
   show as they come.
 - The terminal reports VT version 5 by default; implements needing 6-only features may fall back

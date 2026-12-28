@@ -194,3 +194,20 @@ class Pool:
 
     def object_pointer(self, oid, target):
         return self.add(oid, 27, struct.pack("<H", target))
+
+    # ---- auxiliary control (type 2) ----
+    # function: 0 latching switch, 1 analogue, 2 momentary switch, ... (Table J.5); options: 32 critical,
+    # 64 only its preferred input, 128 shares no input
+    def aux_function(self, oid, function, items, options=0, bg=WHITE):
+        return self.add(oid, 31, struct.pack("<BBB", bg, function | options, len(items)) + self.children(items))
+
+    def aux_input(self, oid, function, items, options=0, bg=WHITE):
+        return self.add(oid, 32, struct.pack("<BBB", bg, function | options, len(items)) + self.children(items))
+
+    # kind 0 the object's designator, 1 its assigned one's, 2 this working set's, 3 the assigned one's working set's
+    def aux_designator(self, oid, kind, target=NONE):
+        return self.add(oid, 33, struct.pack("<BH", kind, target))
+
+    # labels: (object, string variable)
+    def object_labels(self, oid, labels):
+        return self.add(oid, 40, struct.pack("<H", len(labels)) + b"".join(struct.pack("<HHBH", o, s, 0, NONE) for o, s in labels))

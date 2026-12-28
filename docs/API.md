@@ -64,6 +64,9 @@ implement this terminal shows.
 | `Task<InputResult> SetNumberAsync(ushort objectId, uint value)` | Input number (raw value, before offset and scale), input boolean (0 or 1), input list (the index). Selects the field first if needed; closes it. The implement is told the new value for the field's variable when it has one, else for the field. |
 | `Task<InputResult> SetStringAsync(ushort objectId, string text)` | Input string; the implement is told as for `SetNumberAsync`. |
 | `Task<bool> EscapeAsync()` | Abandons the open field (VT ESC). True: one was open. |
+| `Task<AuxiliaryResult> CheckAuxiliaryAsync(AuxiliaryId function, AuxiliaryId input)` | Whether this auxiliary function could be assigned to this input now, and if not, why. |
+| `Task<AuxiliaryResult> AssignAuxiliaryAsync(AuxiliaryId function, AuxiliaryId input)` | Assigns it, in place of the input it has. `Ok`: asked; the outcome comes as `AuxiliaryAssignment`. |
+| `Task<AuxiliaryResult> UnassignAuxiliaryAsync(AuxiliaryId function)` | Removes its assignment. `Ok`: asked, as above. |
 | `Task<T> InvokeAsync<T>(Func<T> call)` | The stack's. |
 
 `KeyState`: `Pressed` (1), `Held` (2), `Released` (0), `Aborted` (3, the press ended without a
@@ -87,6 +90,8 @@ All on the stack's thread, each for this terminal only.
 | `Action<AudioSignal> Audio` | Control Audio Signal from an implement. From `audio`. |
 | `Action<ulong, int> Volume` | Set Audio Volume: the implement's NAME and the percentage. From `volume`. |
 | `Action Identify` | An implement asked this terminal, or every terminal, to show its number (Identify VT): show it for about 3 s. From `identify`. |
+| `Action<IReadOnlyList<AuxiliaryFunction>, IReadOnlyList<AuxiliaryInput>> AuxiliaryChanged` | Every implement's auxiliary functions and inputs, and what each function is assigned to. From `aux`. |
+| `Action<AuxiliaryEvent> AuxiliaryAssignment` | An assignment was confirmed, refused, not answered or taken away; after the `AuxiliaryChanged` that shows it. From `auxEvent`. |
 | `Action<int> AddressClaimed` | The terminal has this address. |
 | `Action<int, int> PoolLoaded` | An implement's pool is up: its address, the number of objects. |
 | `Action<int, int> PoolRejected` | An implement's pool was refused, or deleted later because a mask showed an object it doesn't have: its address, the object at fault (65535 if none is known). |
@@ -114,6 +119,7 @@ The terminal settings are each terminal's.
 | `Version` | `byte` | 5 | VT version, 3 to 6. |
 | `SmallFonts`, `LargeFonts` | `byte` | 0xFF | Supported font bitfields (Get Text Font Data). |
 | `PacketsPerCts` | `byte` | 255 | Frames per clear-to-send and per DPO, received and sent; one for the bus. |
+| `AuxiliaryControl` | `bool` | false | Auxiliary control (AUX-N). On, the terminal also applies the assignments each implement prefers: only for a host that shows them and lets the operator undo them. |
 | `StepMilliseconds` | `int` | 5 | Longest gap between steps; an arriving frame or call wakes the stack at once. |
 | `Log` | `Action<int, string>?` | none | The stack's log: level (0 debug .. 4 critical), text. From the stack's thread and a pool's parsing thread. |
 | `LogLevel` | `int` | 2 | Lowest level passed to `Log`. |
@@ -128,6 +134,14 @@ The terminal settings are each terminal's.
 | `record AudioSignal(ulong Name, int Activations, int FrequencyHz, int OnMilliseconds, int OffMilliseconds)` | `Activations` 0: stop the signal sounding. |
 | `record VtImage(uint Id, int Width, int Height, byte[] Rgba)` | 4 bytes a pixel, rows top first. |
 | `enum KeyState`, `enum InputResult` | Above. |
+| `record struct AuxiliaryId(ulong Name, ushort ObjectId)` | An auxiliary function or input: its implement's NAME and its object id there. Two implements can use the same id. |
+| `record AuxiliaryFunction(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Restricted, bool Single, bool Ready, AuxiliaryState State, AuxiliaryId? Input, AuxiliaryId? Wanted)` | `Input`: the input its implement confirmed. `Wanted`: the one asked for, while `State` is `Assigning` or after it `Failed`. The rest as in [`aux`](#aux-auxevent). |
+| `record AuxiliaryInput(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Single, bool Ready)` | |
+| `enum AuxiliaryKind` | 0 to 14, ISO 11783-6 Table J.5: `LatchingSwitch`, `Analogue`, `MomentarySwitch`, ... `Encoder`. |
+| `enum AuxiliaryState { Unassigned, Assigned, Assigning, Removing, Failed }` | |
+| `enum AuxiliaryResult` | `Ok`, `NotPrimary` (function instance not 0), `Off` (`AuxiliaryControl` false), `NotReady` (the implement has not sent its preferred assignments), `NoFunction`, `NoInput` (or its unit is not ready), `KindMismatch`, `Critical`, `Restricted`, `InUse`. |
+| `record AuxiliaryEvent(AuxiliaryOutcome Outcome, AuxiliaryId Function, AuxiliaryId? Input)` | |
+| `enum AuxiliaryOutcome { Assigned, Unassigned, Rejected, NotAvailable, Removed, Lost }` | As the events of [`auxEvent`](#aux-auxevent). |
 
 ## Pool stores
 
@@ -321,6 +335,40 @@ known. Sent when the list, a state, the shown implement, or the progress in whol
 changes. The terminal doesn't switch implements for an alarm. `audio`: Hz and ms; `activations` 0
 stops a sounding signal. `volume`: 0 to 100 (a larger value from the implement comes as 100).
 
+### `aux`, `auxEvent`
+
+With `AuxiliaryControl` only. `aux`: every auxiliary function and input of the implements whose
+pools are up, shown or not, whenever any of it changes.
+
+```json
+{"type":"aux","w":80,"h":80,
+ "functions":[{"ws":"A0001000AFE00002","o":31000,"label":"Boom fold","kind":2,"critical":false,"restricted":false,"single":false,
+   "ready":true,"state":"assigned","input":{"ws":"A0001000AFE00004","o":31000},"wanted":null,"bg":"#ffffff","items":[...]}],
+ "inputs":[{"ws":"A0001000AFE00004","o":31000,"label":"Button A","kind":2,"critical":false,"single":false,"ready":true,"bg":"#ffffff","items":[...]}]}
+{"type":"auxEvent","event":"rejected","function":{"ws":"A0001000AFE00002","o":31000},"input":{"ws":"A0001000AFE00004","o":31002}}
+```
+
+- `ws` with `o` names a function or an input; `o` alone does not.
+- `label`: the pool's own text for it (Object Label Reference List), null if it has none; most
+  don't. `bg` and `items`: its designator, a [draw list](#the-draw-list) of `w` x `h`: always there.
+- `kind`: a function and an input must have the same one. `critical`: the function needs, or the
+  input is, one for critical functions. `restricted`: only the input its implement prefers.
+  `single`: no sharing.
+- `ready`: a function can be assigned (its implement has sent its preferred assignments); an
+  input's unit is there and working.
+- `input`: the input the implement last confirmed, null for none. It is never one only asked for.
+- `state`: `unassigned`, `assigned`, `assigning` (`input` is still the old one, `wanted` the new),
+  `removing`, `failed` (the last change, to `wanted`; `input` is null).
+
+`auxEvent`, after the `aux` that shows it: `assigned`, `unassigned`, `rejected` (the implement
+refused), `notAvailable` (no answer to 3 tries, 2 s apart, or the unit refused the input), `removed`
+(the terminal took it away: the input unit went, or a preferred assignment that can't be made),
+`lost` (the function's implement went, or its pool). `input`: the one confirmed, refused or taken
+away; null for a removal, and for `lost` when none was confirmed.
+
+A change that fails leaves the function with no input, not with the one it had: ISO 11783-6 has the
+terminal remove the old input before it asks for the new.
+
 ### `identify`
 
 ```json
@@ -364,7 +412,7 @@ object type is refused whole (`PoolRejected`): upstream's parser doesn't read th
 `native/isoshim.h`, for hosts not in .NET (the C# package is built on it; `SharpIsoTerm.Interop.IsoShim`
 declares it for P/Invoke, callbacks as `[UnmanagedCallersOnly]` function pointers, as iOS AOT
 requires). Library `isoshim` (`libisoshim.dylib`, `.so`, `isoshim.dll`; on iOS the static
-`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 6.
+`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 7.
 
 **Threading.** The stack runs on the thread that calls `isoshim_step` and nowhere else. Every
 function except `isoshim_receive` and `isoshim_set_log`, and every callback except the log, belongs
@@ -390,8 +438,9 @@ address everyone.
 | `int32_t isoshim_select(int32_t terminal, uint16_t id, int32_t open)` | 0xFFFF selects nothing. 1: done. |
 | `int32_t isoshim_set_number(int32_t terminal, uint16_t id, uint32_t value)`, `isoshim_set_string(int32_t terminal, uint16_t id, const char *utf8, int32_t len)` | 1 entered, -1 invalid, 0 not an input. |
 | `int32_t isoshim_escape(int32_t terminal)` | 1: a field was open. |
+| `int32_t isoshim_aux_check(int32_t terminal, uint64_t functionName, uint16_t functionId, uint64_t inputName, uint16_t inputId)`, `isoshim_aux_assign(...)`, `isoshim_aux_unassign(int32_t terminal, uint64_t functionName, uint16_t functionId)` | An `isoshim_aux_result`: 0 allowed (assign, unassign: asked, an `auxEvent` message follows), 1 to 9 why not (as `AuxiliaryResult`), -1 no such terminal. |
 | `int32_t isoshim_link_up(void)` | The link is up (again): each terminal's address claim again (once it has an address), and a request for every address claim. 1: sent. |
-| `isoshim_test_implement(terminal, pool, len)`, `isoshim_test_masks(terminal, ids, max)`, `isoshim_test_show(implement, mask)`, `isoshim_test_send(implement, data, len, global)` | The self-test's implements on channel 1, each partnered to one terminal. Not for hosts. |
+| `isoshim_test_implement(terminal, pool, len)`, `isoshim_test_aux_implement(terminal, pool, len, inputs, count)`, `isoshim_test_masks(terminal, ids, max)`, `isoshim_test_show(implement, mask)`, `isoshim_test_send(implement, data, len, global)` | The self-test's implements on channel 1, each partnered to one terminal. Not for hosts. |
 
 `isoshim_host` holds the callbacks (`send`, `event` and `message` required; `image`, `save`,
 `load`, `list`, `remove` optional: a missing store callback means nothing is stored).

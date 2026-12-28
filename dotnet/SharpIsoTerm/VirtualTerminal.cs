@@ -36,7 +36,7 @@ public sealed unsafe class VirtualTerminal
     // ---- events (on the stack's thread) ----
 
     /// <summary>Every message, as JSON: <c>screen</c> and <c>edit</c> for the page, and
-    /// <c>workingSets</c>, <c>alarms</c>, <c>audio</c>, <c>volume</c>, <c>identify</c> (also below
+    /// <c>workingSets</c>, <c>alarms</c>, <c>audio</c>, <c>volume</c>, <c>identify</c>, <c>aux</c>, <c>auxEvent</c> (also below
     /// as types).</summary>
     public event Action<string>? Message;
     /// <summary>A picture the screens refer to, sent before the first screen that uses it. Ids are
@@ -52,6 +52,12 @@ public sealed unsafe class VirtualTerminal
     /// <summary>An implement asked every terminal to show its number (Identify VT): show this
     /// one's for about 3 s, so the operator can pick a terminal in the implement's settings.</summary>
     public event Action? Identify;
+    /// <summary>The auxiliary functions and inputs of every implement, and what each function is
+    /// assigned to, whenever any of it changes (with <see cref="VirtualTerminalOptions.AuxiliaryControl"/>).</summary>
+    public event Action<IReadOnlyList<AuxiliaryFunction>, IReadOnlyList<AuxiliaryInput>>? AuxiliaryChanged;
+    /// <summary>An assignment was confirmed, refused, not answered or taken away. After the
+    /// <see cref="AuxiliaryChanged"/> that shows it.</summary>
+    public event Action<AuxiliaryEvent>? AuxiliaryAssignment;
     /// <summary>The terminal has its address on the bus.</summary>
     public event Action<int>? AddressClaimed;
     /// <summary>An implement's pool is up: its address, the number of objects.</summary>
@@ -70,12 +76,16 @@ public sealed unsafe class VirtualTerminal
     internal bool HasAlarmsListener => AlarmsChanged != null;
     internal bool HasAudioListener => Audio != null;
     internal bool HasVolumeListener => Volume != null;
+    internal bool HasAuxiliaryListener => AuxiliaryChanged != null;
+    internal bool HasAuxiliaryAssignmentListener => AuxiliaryAssignment != null;
     internal void RaiseMessage(string json) => Message?.Invoke(json);
     internal void RaiseImage(VtImage image) => Image?.Invoke(image);
     internal void RaiseWorkingSetsChanged(ulong? active, IReadOnlyList<WorkingSetInfo> list) => WorkingSetsChanged?.Invoke(active, list);
     internal void RaiseAlarmsChanged(IReadOnlyList<AlarmInfo> list) => AlarmsChanged?.Invoke(list);
     internal void RaiseAudio(AudioSignal signal) => Audio?.Invoke(signal);
     internal void RaiseVolume(ulong name, int percent) => Volume?.Invoke(name, percent);
+    internal void RaiseAuxiliaryChanged(IReadOnlyList<AuxiliaryFunction> functions, IReadOnlyList<AuxiliaryInput> inputs) => AuxiliaryChanged?.Invoke(functions, inputs);
+    internal void RaiseAuxiliaryAssignment(AuxiliaryEvent e) => AuxiliaryAssignment?.Invoke(e);
     internal void RaiseIdentify() => Identify?.Invoke();
     internal void RaiseAddressClaimed(int address) => AddressClaimed?.Invoke(address);
     internal void RaisePoolLoaded(int address, int objects) => PoolLoaded?.Invoke(address, objects);
@@ -117,6 +127,20 @@ public sealed unsafe class VirtualTerminal
 
     /// <summary>Abandons the open field. True: one was open.</summary>
     public Task<bool> EscapeAsync() => InvokeAsync(() => isoshim_escape(Index) == 1);
+
+    /// <summary>Whether this auxiliary function could be assigned to this input now.</summary>
+    public Task<AuxiliaryResult> CheckAuxiliaryAsync(AuxiliaryId function, AuxiliaryId input) =>
+        InvokeAsync(() => (AuxiliaryResult)isoshim_aux_check(Index, function.Name, function.ObjectId, input.Name, input.ObjectId));
+
+    /// <summary>Assigns an auxiliary function to an input, in place of the one it has. Ok: asked;
+    /// <see cref="AuxiliaryAssignment"/> has the outcome. A refused change leaves the function with
+    /// no input, as the one it had is removed first.</summary>
+    public Task<AuxiliaryResult> AssignAuxiliaryAsync(AuxiliaryId function, AuxiliaryId input) =>
+        InvokeAsync(() => (AuxiliaryResult)isoshim_aux_assign(Index, function.Name, function.ObjectId, input.Name, input.ObjectId));
+
+    /// <summary>Removes an auxiliary function's assignment. Ok: asked, as for assigning.</summary>
+    public Task<AuxiliaryResult> UnassignAuxiliaryAsync(AuxiliaryId function) =>
+        InvokeAsync(() => (AuxiliaryResult)isoshim_aux_unassign(Index, function.Name, function.ObjectId));
 
     /// <summary>Runs code on the stack's thread (<see cref="VirtualTerminalStack.InvokeAsync"/>).</summary>
     public Task<T> InvokeAsync<T>(Func<T> call) => Stack.InvokeAsync(call);

@@ -70,6 +70,14 @@ public:
 	                   const ImageSink &image);
 	// The edit message for one input field: what an editor for it needs.
 	std::string edit(isobus::VirtualTerminalServerManagedWorkingSet &ws, std::uint64_t name, std::uint16_t id, const ImageSink &image);
+	// The designator of an auxiliary function or input, or a working set: its "bg" and "items" (a
+	// draw list in soft key pixels), written into the object json has open.
+	void designator(Json &json, isobus::VirtualTerminalServerManagedWorkingSet &ws, std::uint16_t id, const ImageSink &image);
+	// What an auxiliary function (or input) of an implement is assigned to: the other's working set
+	// and object id; null: nothing. For the pointers a mask can hold to it.
+	using Assigned = std::function<std::pair<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>, std::uint16_t>(
+	  const isobus::VirtualTerminalServerManagedWorkingSet &, std::uint16_t)>;
+	void setAssigned(Assigned assigned) { assigned_ = std::move(assigned); }
 	// Whether the last screen drew this input or button, enabled.
 	bool touchable(std::uint16_t id) const { return touchable_.count(id) != 0; }
 	// The implement has gone, or its pool was replaced: its pictures are sent again if needed.
@@ -79,6 +87,7 @@ private:
 	struct Pass;
 	void draw(Pass &pass, std::uint16_t id, int x, int y, int depth);
 	int picture(Pass &pass, std::uint16_t id);
+	void followColours(isobus::VirtualTerminalServerManagedWorkingSet &ws);
 
 	// Pictures sent, by implement and object id, with the object they were made from: a new
 	// pool's object of the same id is sent again.
@@ -88,6 +97,7 @@ private:
 	// The colour map each implement's pictures were made with (Select Colour Map).
 	std::map<const isobus::VirtualTerminalServerManagedWorkingSet *, std::uint16_t> colourMaps_;
 	std::set<std::uint16_t> touchable_;
+	Assigned assigned_;
 };
 
 } // namespace isoshim
