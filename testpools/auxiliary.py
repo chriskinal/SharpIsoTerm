@@ -6,7 +6,7 @@
 self-test's auxiliary run (dotnet/AuxiliaryTest.cs checks these ids). The two use the same object
 ids on purpose: a function or an input is only known by its working set and its id. MIT.
 
-  python3 testpools/aux.py
+  python3 testpools/auxiliary.py
 """
 import os
 from iop import *

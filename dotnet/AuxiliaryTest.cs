@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The SharpIsoTerm contributors
 //
 // Self-test of auxiliary control (AUX-N) as a host uses it: two implements with the same pool, so
-// the same object ids, and a joystick that uses those ids too, on one terminal (testpools/aux.py).
+// the same object ids, and a joystick that uses those ids too, on one terminal (testpools/auxiliary.py).
 // The test carries every frame, so it can turn an implement's answer into a refusal, swallow it,
 // or cut a unit off.
 using System;

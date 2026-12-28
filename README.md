@@ -141,7 +141,7 @@ second loads the pool the first stored), input results, a call from inside a han
 either thread, every event on the stack's one thread, events reaching the right one of two
 terminals, and a soft key held down repeated as held every 200 ms (none while the link is down, an
 abort when it is back). The eleventh assigns auxiliary functions: two implements with one pool and
-a joystick, all with the same object ids (`testpools/aux.py`), an answer turned into a refusal, one
+a joystick, all with the same object ids (`testpools/auxiliary.py`), an answer turned into a refusal, one
 swallowed, an implement cut off during an assignment, and the joystick cut off. The twelfth puts `AowLink` between the terminal and the
 implement, through a scripted gateway on loopback: the hello, the pool over the link, a gateway
 gone silent (dropped after 1 s, back at once), refusals while busy, and a soft key held when the
