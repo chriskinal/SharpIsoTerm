@@ -111,8 +111,19 @@ an ESP32 gains nothing.
   (the device stores it for good); the error status (bus-off, overflows) is passed on. Still
   missing: error counters, dropped counts, discovery, and any rule for a second client (a task
   controller and a terminal on one device is untested). The self-test's fourteenth run is a
-  simulated device; not yet run against a real one. Open: whether our own gateways
-  (`aow-linkd`, the ESP32) should serve this protocol as well, so that one gateway does for both.
+  simulated device; not yet run against a real one.
+
+  **And our gateways serve it (2026-12-30)**, on port 30000 beside the AOW link's 2323
+  (`gateway/linux/proemion_link.cpp`, in `aow-linkd` and the ESP32; gateway/README.md), so one
+  gateway does for a task controller that speaks only this and a terminal that speaks either.
+  Several clients at once, each hearing the bus and each other, the AOW link's clients included:
+  a task controller and a terminal have to see each other's address claims. That is the answer
+  to "one client at a time" (section 3, item 8) for this port, and it means two terminals can
+  fight over an implement here, which the AOW link's one control client prevents. The bitrate is
+  the interface's and is not changed by a client. There is still no rule for a dead link on the
+  gateway's side: a full port gives the place of the client heard from longest ago to a new one.
+  `ProemionLink` against `aow-linkd` on vcan: up in 12 ms, frames both ways, kept through a
+  quiet bus. Not yet run with AOG-TaskController, or on the CM4 or the ESP32.
 - **Cannelloni**: UDP, set aside (section 2).
 - **The bench relay's format** (its first relay, replaced by section 5's gateway), little-endian
   records:

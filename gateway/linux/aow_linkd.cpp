@@ -5,6 +5,11 @@
 // more SocketCAN interfaces to a terminal (SharpIsoTerm's AowLink), and the terminal's frames to
 // the bus, over TCP. The protocol is docs/TRANSPORT.md section 5 (aow_link.cpp). MIT.
 //
+// On a second port it serves the same interfaces in Proemion's Byte Command Protocol
+// (proemion_link.cpp), for programs that speak that one: AOG-TaskController, AgIsoStack++'s
+// ProemionCANLinkInterface, SharpIsoTerm's ProemionLink. Several clients at once, and each
+// protocol's clients hear the frames the other's send, as they would on the bus.
+//
 // It parses nothing, so it can sit beside other programs on the same interface (SocketCAN shares
 // it). One thread, one poll loop: the listener, the CAN sockets and the clients. Normal priority.
 // Bus state, error counters and bitrate come from rtnetlink once a second. Under systemd it
@@ -33,11 +38,13 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "aow_link.h"
+#include "proemion_link.h"
 
 namespace {
 
@@ -174,8 +181,8 @@ public:
         if (fd_ < 0 || !nl.read(ifindex_, info_)) info_.state = aow::link::Down;
     }
 
-    // Every frame waiting, to the gateway.
-    void read(aow::link::Gateway& g) {
+    // Every frame waiting, to the gateway's clients.
+    void read(const std::function<void(const Frame&)>& toClients) {
         if (fd_ < 0) return;
         for (;;) {
             can_frame cf;
@@ -214,7 +221,7 @@ public:
                 }
             }
             if (!stamped) f.timeUs = static_cast<uint32_t>(nowMs() * 1000);
-            g.fromBus(f);
+            toClients(f);
         }
     }
 
@@ -276,11 +283,14 @@ private:
 class CanBus : public aow::link::Bus {
 public:
     explicit CanBus(std::deque<CanChannel>& channels) : channels_(channels) {}
+    // While this says so, nothing is drained: other clients are on the bus, and the frames
+    // waiting are theirs too.
+    std::function<bool()> shared;
     Write write(const Frame& f) override {
         return f.channel < channels_.size() ? channels_[f.channel].write(f) : Write::Lost;
     }
     void drain(uint8_t channel) override {
-        if (channel < channels_.size()) channels_[channel].drain();
+        if (channel < channels_.size() && !(shared && shared())) channels_[channel].drain();
     }
 
 private:
@@ -291,6 +301,7 @@ struct Options {
     std::vector<std::string> can{"can0"};
     std::string listen = "127.0.0.1";
     uint16_t port = aow::link::kDefaultPort;
+    uint16_t proemionPort = aow::proemion::kDefaultPort;  // 0: not served
     std::string name;
     std::string statusHost;  // empty: no reports
     uint16_t statusPort = 0;
@@ -302,13 +313,15 @@ struct Options {
         "  --can IF[,IF...]    CAN interfaces, channels numbered in this order (default can0)\n"
         "  --listen ADDR       address to listen on (default 127.0.0.1; 0.0.0.0 for every network)\n"
         "  --port N            TCP port (default %u)\n"
+        "  --proemion-port N   TCP port for Proemion's Byte Command Protocol (default %u; 0: off)\n"
         "  --name TEXT         the gateway's name in its HELLO (default: host name and interfaces)\n"
         "  --config FILE       settings read before the other options (so they win), one a line:\n"
-        "                      name=TEXT, network=1 (listen on every network, as --listen 0.0.0.0)\n"
+        "                      name=TEXT, network=1 (listen on every network, as --listen 0.0.0.0),\n"
+        "                      proemion=0 (as --proemion-port 0)\n"
         "  --status HOST:PORT  how it is, as a JSON datagram, every second and when a terminal\n"
         "                      connects or goes (IPv4)\n"
         "  --version\n",
-        kVersion, aow::link::kDefaultPort);
+        kVersion, aow::link::kDefaultPort, aow::proemion::kDefaultPort);
     std::exit(code);
 }
 
@@ -325,7 +338,7 @@ std::vector<std::string> split(const std::string& s) {
     return out;
 }
 
-// name=TEXT and network=0|1, one a line; anything else is ignored. A missing file changes nothing.
+// name=TEXT, network=0|1 and proemion=0|1, one a line; anything else is ignored. A missing file changes nothing.
 void readConfig(const std::string& path, Options& o) {
     std::ifstream in(path);
     std::string line;
@@ -335,6 +348,7 @@ void readConfig(const std::string& path, Options& o) {
         const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
         if (key == "name") o.name = value;
         else if (key == "network") o.listen = value == "1" ? "0.0.0.0" : "127.0.0.1";
+        else if (key == "proemion") o.proemionPort = value == "0" ? 0 : aow::proemion::kDefaultPort;
     }
 }
 
@@ -348,6 +362,7 @@ Options parse(int argc, char** argv) {
         if (a == "--can" && hasValue) o.can = split(argv[++i]);
         else if (a == "--listen" && hasValue) o.listen = argv[++i];
         else if (a == "--port" && hasValue) o.port = static_cast<uint16_t>(std::atoi(argv[++i]));
+        else if (a == "--proemion-port" && hasValue) o.proemionPort = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (a == "--name" && hasValue) o.name = argv[++i];
         else if (a == "--config" && hasValue) ++i;  // read above
         else if (a == "--status" && hasValue) {
@@ -362,25 +377,25 @@ Options parse(int argc, char** argv) {
         else if (a == "--help" || a == "-h") usage(0);
         else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); usage(2); }
     }
-    if (o.can.empty() || o.can.size() > 255 || o.port == 0) usage(2);
+    if (o.can.empty() || o.can.size() > 255 || o.port == 0 || o.proemionPort == o.port) usage(2);
     return o;
 }
 
-int listenOn(const Options& o) {
+int listenOn(const Options& o, uint16_t port) {
     const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     const int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(o.port);
+    addr.sin_port = htons(port);
     if (inet_pton(AF_INET, o.listen.c_str(), &addr.sin_addr) != 1) {
         std::fprintf(stderr, "aow-linkd: --listen %s is not an IPv4 address\n", o.listen.c_str());
         close(fd);
         return -1;
     }
     if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0 || ::listen(fd, 4) < 0) {
-        std::fprintf(stderr, "aow-linkd: cannot listen on %s:%u: %s\n", o.listen.c_str(), o.port, std::strerror(errno));
+        std::fprintf(stderr, "aow-linkd: cannot listen on %s:%u: %s\n", o.listen.c_str(), port, std::strerror(errno));
         close(fd);
         return -1;
     }
@@ -413,7 +428,7 @@ std::string jsonText(const std::string& s) {
 
 // The --status report, one JSON datagram. Nobody listening costs nothing.
 //   {"gateway":"aow-linkd","version":"…","name":"…","listen":"127.0.0.1","port":2323,
-//    "connections":1,"monitors":0,
+//    "connections":1,"monitors":0,"proemionPort":30000,"proemionClients":0,
 //    "client":{"name":"…","address":"…","toClient":0,"toBus":0,"txDropped":0,"rxDropped":0} or null,
 //    "channels":[{"interface":"can0","bitrate":250000,"state":0,"txErrors":0,"rxErrors":0}]}
 // state is the AOW link's bus state: 0 error active, 1 warning, 2 passive, 3 bus-off, 4 down.
@@ -431,12 +446,16 @@ public:
     }
     ~Reporter() { if (fd_ >= 0) close(fd_); }
 
-    void send(const aow::link::Gateway& g, const Options& o, const std::string& name) {
+    // The port it serves the Byte Command Protocol on, 0 for none.
+    uint16_t proemionPort = 0;
+
+    void send(const aow::link::Gateway& g, const aow::proemion::Server& p, const Options& o, const std::string& name) {
         if (fd_ < 0) return;
         const aow::link::Gateway::ControlInfo c = g.control();
         std::string j = "{\"gateway\":\"aow-linkd\",\"version\":\"" + jsonText(kVersion) + "\",\"name\":\"" + jsonText(name) +
             "\",\"listen\":\"" + jsonText(o.listen) + "\",\"port\":" + std::to_string(o.port) +
-            ",\"connections\":" + std::to_string(g.connections()) + ",\"monitors\":" + std::to_string(g.monitors()) + ",\"client\":";
+            ",\"connections\":" + std::to_string(g.connections()) + ",\"monitors\":" + std::to_string(g.monitors()) +
+            ",\"proemionPort\":" + std::to_string(proemionPort) + ",\"proemionClients\":" + std::to_string(p.clients()) + ",\"client\":";
         if (c.connected)
             j += "{\"name\":\"" + jsonText(c.name) + "\",\"address\":\"" + jsonText(c.peer) + "\",\"toClient\":" +
                 std::to_string(c.counters.toClient) + ",\"toBus\":" + std::to_string(c.counters.toBus) +
@@ -489,16 +508,30 @@ int main(int argc, char** argv) {
     }
     CanBus bus(channels);
     aow::link::Gateway gateway(name, infos, bus, [](const std::string& l) { log("aow-linkd: " + l); });
+    aow::proemion::Server proemion(name, infos, bus, [](const std::string& l) { log("aow-linkd: " + l); });
+    // One bus for both: each protocol's clients hear what the other's send.
+    gateway.onFrame([&](const Frame& f) { proemion.fromBus(f); });
+    proemion.onFrame([&](const Frame& f) { gateway.fromBus(f); });
+    bus.shared = [&] { return proemion.clients() > 0; };
+    const std::function<void(const Frame&)> toClients = [&](const Frame& f) {
+        gateway.fromBus(f);
+        proemion.fromBus(f);
+    };
 
-    const int listener = listenOn(opt);
+    const int listener = listenOn(opt, opt.port);
     if (listener < 0) return 1;
+    // Without its port (in use by something else) the gateway still serves the AOW link.
+    const int proemionListener = opt.proemionPort ? listenOn(opt, opt.proemionPort) : -1;
     std::string ifaces;
     for (size_t i = 0; i < opt.can.size(); ++i) ifaces += (i ? "," : "") + opt.can[i];
     log("aow-linkd " + std::string(kVersion) + ": " + ifaces + " <-> tcp " + opt.listen + ":" + std::to_string(opt.port) +
-        ", AOW link version " + std::to_string(aow::link::kVersion));
+        ", AOW link version " + std::to_string(aow::link::kVersion) +
+        (proemionListener >= 0 ? ", Byte Command Protocol on port " + std::to_string(opt.proemionPort) : ""));
     notify("READY=1");
     Reporter reporter(opt);
+    reporter.proemionPort = proemionListener >= 0 ? opt.proemionPort : 0;
     bool reportedControl = false;
+    size_t reportedProemion = 0;
 
     std::map<int, int> fds;  // client id -> socket
     int nextId = 1;
@@ -506,62 +539,87 @@ int main(int argc, char** argv) {
     std::vector<pollfd> pfds;
     std::vector<int> ids;  // the client id of each pollfd after the listener and channels
 
+    // A client is one protocol's or the other's, by the port it came in on.
+    auto output = [&](int id) {
+        std::string* out = gateway.output(id);
+        return out ? out : proemion.output(id);
+    };
+    auto lost = [&](int id, const std::string& why) {
+        if (gateway.output(id)) gateway.lost(id, why);
+        else proemion.lost(id, why);
+    };
     auto closeClients = [&] {
-        for (auto& [id, last] : gateway.takeClosing()) {
+        auto closing = gateway.takeClosing();
+        for (auto& c : proemion.takeClosing()) closing.push_back(std::move(c));
+        for (auto& [id, last] : closing) {
             auto it = fds.find(id);
             if (it == fds.end()) continue;
             closeHard(it->second, last);
             fds.erase(it);
         }
     };
+    // A new connection on a listener, or -1.
+    auto acceptOn = [&](int from, std::string& peerText) {
+        sockaddr_in peer{};
+        socklen_t len = sizeof peer;
+        const int fd = accept4(from, reinterpret_cast<sockaddr*>(&peer), &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) return -1;
+        const int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        char text[INET_ADDRSTRLEN] = "?";
+        inet_ntop(AF_INET, &peer.sin_addr, text, sizeof text);
+        peerText = text;
+        const int id = nextId++;
+        fds[id] = fd;
+        return id;
+    };
 
     while (!g_stop) {
         pfds.clear();
         ids.clear();
         pfds.push_back({listener, POLLIN, 0});
+        pfds.push_back({proemionListener, POLLIN, 0});  // -1 is ignored by poll
         for (CanChannel& c : channels) pfds.push_back({c.fd(), POLLIN, 0});  // -1 is ignored by poll
         for (auto& [id, fd] : fds) {
-            const std::string* out = gateway.output(id);
+            const std::string* out = output(id);
             pfds.push_back({fd, static_cast<short>(POLLIN | (out && !out->empty() ? POLLOUT : 0)), 0});
             ids.push_back(id);
         }
-        const int n = poll(pfds.data(), pfds.size(), gateway.txPending() ? kBusyTickMs : kTickMs);
+        const int n = poll(pfds.data(), pfds.size(), gateway.txPending() || proemion.txPending() ? kBusyTickMs : kTickMs);
         if (n < 0 && errno != EINTR) {
             log(std::string("aow-linkd: poll: ") + std::strerror(errno));
             break;
         }
         const uint64_t now = nowMs();
 
+        std::string peer;
         if (pfds[0].revents & POLLIN) {
-            sockaddr_in peer{};
-            socklen_t len = sizeof peer;
-            const int fd = accept4(listener, reinterpret_cast<sockaddr*>(&peer), &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
-            if (fd >= 0) {
-                const int one = 1;
-                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-                char text[INET_ADDRSTRLEN] = "?";
-                inet_ntop(AF_INET, &peer.sin_addr, text, sizeof text);
-                const int id = nextId++;
-                fds[id] = fd;
-                gateway.accepted(id, text, now);
-            }
+            const int id = acceptOn(listener, peer);
+            if (id >= 0) gateway.accepted(id, peer, now);
+        }
+        if (pfds[1].revents & POLLIN) {
+            const int id = acceptOn(proemionListener, peer);
+            if (id >= 0) proemion.accepted(id, peer, now);
         }
         for (size_t i = 0; i < channels.size(); ++i)
             // POLLERR too: a socket error (ENETDOWN after the interface went down and up) is
             // reported until a read takes it, and poll returns at once while it is pending.
-            if (pfds[1 + i].revents & (POLLIN | POLLERR | POLLHUP)) channels[i].read(gateway);
+            if (pfds[2 + i].revents & (POLLIN | POLLERR | POLLHUP)) channels[i].read(toClients);
 
-        const size_t base = 1 + channels.size();
+        const size_t base = 2 + channels.size();
         for (size_t i = 0; i < ids.size(); ++i) {
             if (!(pfds[base + i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             const int id = ids[i];
-            if (!gateway.output(id)) continue;  // dropped earlier in this pass
+            if (!output(id)) continue;  // dropped earlier in this pass
             uint8_t buf[65536];
             const ssize_t got = recv(fds[id], buf, sizeof buf, MSG_DONTWAIT);
-            if (got > 0) gateway.received(id, buf, static_cast<size_t>(got), now);
-            else if (got == 0) gateway.lost(id, "closed by the client");
+            if (got > 0) {
+                if (gateway.output(id)) gateway.received(id, buf, static_cast<size_t>(got), now);
+                else proemion.received(id, buf, static_cast<size_t>(got), now);
+            }
+            else if (got == 0) lost(id, "closed by the client");
             else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-                gateway.lost(id, std::string("error ") + std::strerror(errno));
+                lost(id, std::string("error ") + std::strerror(errno));
         }
 
         if (now >= nextRefresh) {
@@ -569,33 +627,38 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < channels.size(); ++i) {
                 channels[i].refresh(nl);
                 gateway.setChannel(static_cast<uint8_t>(i), channels[i].info());
+                proemion.setChannel(static_cast<uint8_t>(i), channels[i].info());
             }
-            reporter.send(gateway, opt, name);
+            reporter.send(gateway, proemion, opt, name);
             reportedControl = gateway.hasControl();
+            reportedProemion = proemion.clients();
         } else {
             // The overflow count comes with each read; the state waits for the refresh.
             for (size_t i = 0; i < channels.size(); ++i) {
                 aow::link::Channel c = gateway.channels()[i];
                 c.overflow = channels[i].info().overflow;
                 gateway.setChannel(static_cast<uint8_t>(i), c);
+                proemion.setChannel(static_cast<uint8_t>(i), c);
             }
         }
         gateway.tick(now);
+        proemion.tick(now);
 
         for (auto& [id, fd] : fds) {
-            std::string* out = gateway.output(id);
+            std::string* out = output(id);
             if (!out || out->empty()) continue;
             const ssize_t sent = send(fd, out->data(), out->size(), MSG_NOSIGNAL | MSG_DONTWAIT);
             if (sent > 0) out->erase(0, static_cast<size_t>(sent));
             if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-                gateway.lost(id, std::string("send failed: ") + std::strerror(errno));
+                lost(id, std::string("send failed: ") + std::strerror(errno));
             else if (out->size() > kMaxBehind)
-                gateway.lost(id, "not reading (more than 1 MB behind)");
+                lost(id, "not reading (more than 1 MB behind)");
         }
         closeClients();
-        if (gateway.hasControl() != reportedControl) {  // a terminal came or went: say so now
-            reporter.send(gateway, opt, name);
+        if (gateway.hasControl() != reportedControl || proemion.clients() != reportedProemion) {  // a client came or went: say so now
+            reporter.send(gateway, proemion, opt, name);
             reportedControl = gateway.hasControl();
+            reportedProemion = proemion.clients();
         }
         if (now >= nextPing) {
             nextPing = now + kPingMs;
@@ -604,9 +667,11 @@ int main(int argc, char** argv) {
     }
 
     gateway.shutdown();
+    proemion.shutdown();
     closeClients();
-    reporter.send(gateway, opt, name);
+    reporter.send(gateway, proemion, opt, name);
     close(listener);
+    if (proemionListener >= 0) close(proemionListener);
     log("aow-linkd: stopped");
     return 0;
 }

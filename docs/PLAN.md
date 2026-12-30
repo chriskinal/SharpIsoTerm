@@ -125,8 +125,9 @@ offered to the Open-Agriculture project once it is a library rather than a spike
    desktop serial ports and Android USB serial; chosen over gs_usb, PEAK and SocketCAN for the first
    round); iOS can't reach USB adapters. A second gateway protocol in the client: Proemion's
    Byte Command Protocol (`ProemionLink`, 2026-12-30), because AOG-TaskController and others
-   are settling on it (TRANSPORT.md section 4); to test against a real device, and to decide
-   whether our gateways serve it too.
+   are settling on it (TRANSPORT.md section 4), and both gateways serve it on port 30000
+   beside the AOW link (2026-12-30). To do: a real CANlink, AOG-TaskController against our
+   gateways, the CM4 and the ESP32 on the bench, and the HAT's settings page (`proemion=`).
 6. **The terminal in AgOpenWeb** is the app's work and plan, in that repo (not written yet). What
    it needs from here is item 1. Rules agreed for it so far: a press is always followed by a
    release (also across a link cut); one operator at a time; an unsupported object is drawn as a

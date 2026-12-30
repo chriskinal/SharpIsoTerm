@@ -245,6 +245,7 @@ bool Gateway::handle(ClientId id, Client& c, uint8_t type, const std::string& bo
                 putMessage(m.out, FrameMsg, body);
                 ++m.counters.toClient;
             }
+        if (tap_) tap_(f);
         return true;
     }
     case Heartbeat:

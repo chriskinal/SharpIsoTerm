@@ -6,6 +6,11 @@
 // to the bus. The protocol is docs/TRANSPORT.md section 5, in ../linux/aow_link.cpp as aow-linkd
 // has it; this file is the sockets, the bus, the Wi-Fi and the settings around it.
 //
+// On port 30000 it serves the same bus in Proemion's Byte Command Protocol
+// (../linux/proemion_link.cpp), for programs that speak that one (AOG-TaskController,
+// AgIsoStack++'s ProemionCANLinkInterface, SharpIsoTerm's ProemionLink); each protocol's clients
+// hear the frames the other's send.
+//
 // The serial port (115200) takes one command a line, one line back; lines starting with '#' are
 // the gateway's log, for a reader to skip:
 //
@@ -36,6 +41,7 @@
 #include <string>
 
 #include "aow_link.h"
+#include "proemion_link.h"
 
 namespace {
 
@@ -47,7 +53,9 @@ constexpr uint32_t kBitrate = 250000;  // ISO 11783
 
 constexpr uint32_t kRefreshMs = 100;      // the bus state read this often
 constexpr size_t kMaxBehind = 32 * 1024;  // a client this far behind is not reading: about 1 s of a full bus
-constexpr int kMaxClients = 6;            // a terminal, four monitors, and one to be told busy
+// lwIP has ten sockets: three listeners, the bridge's two, and five clients between the protocols.
+constexpr int kMaxClients = 3;            // AOW link: a terminal, a monitor, and one to be told busy
+constexpr size_t kMaxProemionClients = 2; // Byte Command Protocol: a task controller and a terminal
 constexpr uint16_t kBridgePort = 2324;    // the I2C bridge
 constexpr int kMaxBridgeClients = 2;
 constexpr uint32_t kJoinRetryMs = 10000;  // a station not joined this long starts again
@@ -91,10 +99,15 @@ public:
         return twai_transmit(&m, 0) == ESP_OK ? Write::Sent : Write::Full;
     }
 
-    void drain(uint8_t) override { twai_clear_receive_queue(); }
+    // Not while the other protocol has clients: the frames waiting are theirs too
+    void drain(uint8_t) override {
+        if (!shared || !shared()) twai_clear_receive_queue();
+    }
+    bool (*shared)() = nullptr;
 
     // Every frame waiting, to the gateway, stamped as read (the driver keeps no receive time)
-    void read(aow::link::Gateway& g) {
+    template <typename Sink>
+    void read(Sink&& toClients) {
         twai_message_t m;
         while (twai_receive(&m, 0) == ESP_OK) {
             if (m.rtr) continue;
@@ -104,7 +117,7 @@ public:
             f.timeUs = static_cast<uint32_t>(esp_timer_get_time());
             f.len = m.data_length_code > 8 ? 8 : m.data_length_code;
             memcpy(f.data, m.data, f.len);
-            g.fromBus(f);
+            toClients(f);
         }
     }
 
@@ -147,10 +160,12 @@ private:
 
 TwaiBus bus;
 aow::link::Gateway* gateway = nullptr;
+aow::proemion::Server* proemion = nullptr;
 int listener = -1;
+int proemionListener = -1;
 int bridgeListener = -1;
 std::map<int, std::string> bridgeClients;  // socket -> its unfinished line
-std::map<int, int> fds;  // client id -> socket
+std::map<int, int> fds;  // client id -> socket, of either protocol
 int nextId = 1;
 uint64_t nextRefresh = 0;
 
@@ -162,8 +177,21 @@ void closeHard(int fd, const std::string& last) {
     close(fd);
 }
 
+// A client is one protocol's or the other's, by the port it came in on
+std::string* output(int id) {
+    std::string* out = gateway->output(id);
+    return out ? out : proemion->output(id);
+}
+
+void lost(int id, const std::string& why) {
+    if (gateway->output(id)) gateway->lost(id, why);
+    else proemion->lost(id, why);
+}
+
 void closeClients() {
-    for (auto& [id, last] : gateway->takeClosing()) {
+    auto closing = gateway->takeClosing();
+    for (auto& c : proemion->takeClosing()) closing.push_back(std::move(c));
+    for (auto& [id, last] : closing) {
         auto it = fds.find(id);
         if (it == fds.end()) continue;
         closeHard(it->second, last);
@@ -234,11 +262,11 @@ std::string status() {
     const auto control = gateway->control();
     static const char* states[] = {"error active", "error warning", "error passive", "bus-off", "down"};
     char text[256];
-    snprintf(text, sizeof text, "%s %s, %s, terminal %s, monitors %u, bus %s tx %u rx %u, missed %u, to client %llu, to bus %llu",
+    snprintf(text, sizeof text, "%s %s, %s, terminal %s, monitors %u, byte command clients %u, bus %s tx %u rx %u, missed %u, to client %llu, to bus %llu",
              stationMode ? "station" : "access point",
              stationMode ? (WiFi.isConnected() ? WiFi.localIP().toString().c_str() : "not connected") : WiFi.softAPIP().toString().c_str(),
              gatewayName.c_str(), control.connected ? (control.name.empty() ? control.peer.c_str() : control.name.c_str()) : "none",
-             static_cast<unsigned>(gateway->monitors()), states[c.state > 4 ? 4 : c.state], c.txErrors, c.rxErrors,
+             static_cast<unsigned>(gateway->monitors()), static_cast<unsigned>(proemion->clients()), states[c.state > 4 ? 4 : c.state], c.txErrors, c.rxErrors,
              static_cast<unsigned>(c.overflow), static_cast<unsigned long long>(control.counters.toClient),
              static_cast<unsigned long long>(control.counters.toBus));
     return text;
@@ -351,7 +379,9 @@ void serve() {
     FD_ZERO(&rd);
     FD_ZERO(&wr);
     int top = listener > bridgeListener ? listener : bridgeListener;
+    if (proemionListener > top) top = proemionListener;
     if (listener >= 0) FD_SET(listener, &rd);
+    if (proemionListener >= 0) FD_SET(proemionListener, &rd);
     if (bridgeListener >= 0) FD_SET(bridgeListener, &rd);
     for (auto& [fd, pending] : bridgeClients) {
         FD_SET(fd, &rd);
@@ -359,7 +389,7 @@ void serve() {
     }
     for (auto& [id, fd] : fds) {
         FD_SET(fd, &rd);
-        const std::string* out = gateway->output(id);
+        const std::string* out = output(id);
         if (out && !out->empty()) FD_SET(fd, &wr);
         if (fd > top) top = fd;
     }
@@ -368,51 +398,68 @@ void serve() {
     const uint64_t now = nowMs();
     serveBridge(rd);
 
-    if (listener >= 0 && FD_ISSET(listener, &rd)) {
+    // A new client of one protocol, unless that one has all it may: the AOW link refuses by
+    // closing; the other makes room itself, for a client whose old connection died unnoticed
+    for (const bool byteCommand : {false, true}) {
+        const int from = byteCommand ? proemionListener : listener;
+        if (from < 0 || !FD_ISSET(from, &rd)) continue;
         sockaddr_in peer = {};
         socklen_t len = sizeof peer;
-        const int fd = accept(listener, reinterpret_cast<sockaddr*>(&peer), &len);
-        if (fd >= 0 && static_cast<int>(fds.size()) >= kMaxClients) {
+        const int fd = accept(from, reinterpret_cast<sockaddr*>(&peer), &len);
+        if (fd < 0) continue;
+        if (!byteCommand && static_cast<int>(gateway->clients()) >= kMaxClients) {
             close(fd);
-        } else if (fd >= 0) {
-            const int one = 1;
-            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-            fcntl(fd, F_SETFL, O_NONBLOCK);
-            char text[16] = "?";
-            inet_ntoa_r(peer.sin_addr, text, sizeof text);
-            const int id = nextId++;
-            fds[id] = fd;
+            continue;
+        }
+        const int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        fcntl(fd, F_SETFL, O_NONBLOCK);
+        char text[16] = "?";
+        inet_ntoa_r(peer.sin_addr, text, sizeof text);
+        const int id = nextId++;
+        fds[id] = fd;
+        if (byteCommand) {
+            proemion->accepted(id, text, now);
+            closeClients();  // the one that made room, before its socket is looked at below
+        } else {
             gateway->accepted(id, text, now);
         }
     }
     for (auto& [id, fd] : fds) {
-        if (!FD_ISSET(fd, &rd) || !gateway->output(id)) continue;
+        if (!FD_ISSET(fd, &rd) || !output(id)) continue;
         uint8_t buf[1024];
         const int got = recv(fd, buf, sizeof buf, MSG_DONTWAIT);
-        if (got > 0)
-            gateway->received(id, buf, static_cast<size_t>(got), now);
-        else if (got == 0)
-            gateway->lost(id, "closed by the client");
+        if (got > 0) {
+            if (gateway->output(id)) gateway->received(id, buf, static_cast<size_t>(got), now);
+            else proemion->received(id, buf, static_cast<size_t>(got), now);
+        } else if (got == 0)
+            lost(id, "closed by the client");
         else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-            gateway->lost(id, std::string("error ") + strerror(errno));
+            lost(id, std::string("error ") + strerror(errno));
     }
 
-    bus.read(*gateway);
+    bus.read([](const aow::link::Frame& f) {
+        gateway->fromBus(f);
+        proemion->fromBus(f);
+    });
     if (now >= nextRefresh) {
         nextRefresh = now + kRefreshMs;
-        gateway->setChannel(0, bus.info());
+        const aow::link::Channel c = bus.info();
+        gateway->setChannel(0, c);
+        proemion->setChannel(0, c);
     }
     gateway->tick(now);
+    proemion->tick(now);
 
     for (auto& [id, fd] : fds) {
-        std::string* out = gateway->output(id);
+        std::string* out = output(id);
         if (!out || out->empty()) continue;
         const int sent = send(fd, out->data(), out->size(), MSG_DONTWAIT);
         if (sent > 0) out->erase(0, static_cast<size_t>(sent));
         if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-            gateway->lost(id, std::string("send failed: ") + strerror(errno));
+            lost(id, std::string("send failed: ") + strerror(errno));
         else if (out->size() > kMaxBehind)
-            gateway->lost(id, "not reading (more than 32 kB behind)");
+            lost(id, "not reading (more than 32 kB behind)");
     }
     closeClients();
 }
@@ -427,11 +474,19 @@ void setup() {
     if (!bus.start()) note("CAN controller did not start");
     static aow::link::Gateway g(gatewayName, {bus.info()}, bus, [](const std::string& l) { note(l); });
     gateway = &g;
+    static aow::proemion::Server p(gatewayName, {bus.info()}, bus, [](const std::string& l) { note(l); }, kMaxProemionClients);
+    proemion = &p;
+    // One bus for both: each protocol's clients hear what the other's send
+    g.onFrame([](const aow::link::Frame& f) { proemion->fromBus(f); });
+    p.onFrame([](const aow::link::Frame& f) { gateway->fromBus(f); });
+    bus.shared = [] { return proemion->clients() > 0; };
     listener = listenOn(aow::link::kDefaultPort);
     if (listener < 0) note("cannot listen on port 2323");
+    proemionListener = listenOn(aow::proemion::kDefaultPort);
+    if (proemionListener < 0) note("cannot listen on port 30000");
     bridgeListener = listenOn(kBridgePort);
     note("AOW link gateway \"" + gatewayName + "\", CAN " + std::to_string(kBitrate / 1000) + " kbit/s, tcp port " +
-         std::to_string(aow::link::kDefaultPort));
+         std::to_string(aow::link::kDefaultPort) + ", Byte Command Protocol on port " + std::to_string(aow::proemion::kDefaultPort));
     Serial.print("i2c-bridge 1\n");  // as the bridge did at start, for a reader waiting on a reset
 }
 

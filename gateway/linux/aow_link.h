@@ -78,11 +78,16 @@ public:
 
     Gateway(std::string name, std::vector<Channel> channels, Bus& bus, Log log = nullptr);
 
+    // Called with each frame the control client sends, as it is queued for the bus: for clients
+    // the gateway has in another protocol (proemion_link.h), which hear it as they would on the bus.
+    void onFrame(std::function<void(const Frame&)> tap) { tap_ = std::move(tap); }
+
     // A TCP client connected / sent bytes / went away (closed by the peer or a socket error).
     void accepted(ClientId id, const std::string& peer, uint64_t nowMs);
     void received(ClientId id, const uint8_t* data, size_t len, uint64_t nowMs);
     void lost(ClientId id, const std::string& why);
-    // A frame read from the bus: to every client that has said HELLO.
+    // A frame read from the bus, or sent by a client in another protocol: to every client that
+    // has said HELLO.
     void fromBus(const Frame& f);
     // The channel's state, counters and bitrate as last read. A change of state is reported at
     // the next tick.
@@ -144,6 +149,7 @@ private:
     std::vector<BusState> reported_;
     Bus& bus_;
     Log log_;
+    std::function<void(const Frame&)> tap_;
     std::map<ClientId, Client> clients_;
     std::vector<std::pair<ClientId, std::string>> closing_;
     ClientId control_ = -1;
