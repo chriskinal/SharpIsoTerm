@@ -18,6 +18,7 @@ implement ── CAN ── gateway ── TCP over Wi-Fi, Ethernet or loopback 
 | The AOW HAT on a CM4 (AgOpenWeb-HAT) | A small service on CAN2 (`hatcan2`), beside `aow-hatd`; planned in that repo's `docs/PLAN_VT.md` section 3 |
 | Any Linux box with a CAN interface | The same service; SocketCAN |
 | An ESP32 with a CAN transceiver, its own Wi-Fi access point | The DIY gateway, SolSteer's arrangement; firmware not written |
+| A Proemion CANlink, or anything that speaks its Byte Command Protocol over TCP | Not AOW link: `ProemionLink` in the package (section 4), what AOG-TaskController and others connect to |
 | An AgOpenGPS AiO board (Teensy) | Its GVRET is sniff-only (section 4); changing that firmware is for its maintainers, not this project |
 
 Or no gateway at all: a CAN adapter plugged into the tablet or PC, speaking slcan
@@ -99,6 +100,19 @@ an ESP32 gains nothing.
   version handshake, nothing on more than one client, no TCP port. Looked at 2026-10-25 and not
   adopted: it would buy compatibility only with Proemion's own gateways, and lacks the parts
   section 5 is built around. If one turns up on a machine, an adapter in the client is the way.
+
+  **It turned up (2026-12-30).** AgIsoStack++ has a driver for it (`ProemionCANLinkInterface`,
+  TCP port 30000), AOG-TaskController and AgIO offer it, and others in the group are settling on
+  it for Wi-Fi gateways. So the client speaks it too: `ProemionLink` in the package
+  (docs/API.md), written from Proemion's manual, beside `AowLink` and not instead of it. What the
+  protocol lacks the client makes up where it can: a device not heard from for 500 ms is asked
+  for its bitrate and dropped 1 s later if still quiet (the stale-frame limit becomes 1.5 s,
+  with `SO_LINGER` 0 as in section 5); the bitrate is asked first and set only when it differs
+  (the device stores it for good); the error status (bus-off, overflows) is passed on. Still
+  missing: error counters, dropped counts, discovery, and any rule for a second client (a task
+  controller and a terminal on one device is untested). The self-test's fourteenth run is a
+  simulated device; not yet run against a real one. Open: whether our own gateways
+  (`aow-linkd`, the ESP32) should serve this protocol as well, so that one gateway does for both.
 - **Cannelloni**: UDP, set aside (section 2).
 - **The bench relay's format** (its first relay, replaced by section 5's gateway), little-endian
   records:

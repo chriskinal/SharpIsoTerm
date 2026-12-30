@@ -209,6 +209,33 @@ SocketCAN, and what the AOW HAT runs; `bench/aowlink_gateway.py` is the bench's 
 - On iOS, add `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_aowlink._tcp`) to
   `Info.plist`; iOS asks the user once. On Android, the `INTERNET` permission.
 
+### A Proemion CANlink, or any Byte Command Protocol gateway: `ProemionLink`
+
+A gateway that speaks **Proemion's Byte Command Protocol** over TCP: Proemion's CANlink Wi-Fi
+devices, and gateways others build to that protocol (it is what AOG-TaskController and
+AgIsoStack++'s `ProemionCANLinkInterface` connect to).
+
+```csharp
+var link = new ProemionLink("192.168.1.1");        // port 30000, 250 kbit/s
+var stack = new VirtualTerminalStack(new VirtualTerminalOptions { Send = link.Send, Store = store });
+stack.Attach(link);
+stack.Start();
+link.Start();
+```
+
+- **No discovery:** the operator types the device's address.
+- **The bitrate is set on the device, and stays set.** On connecting the link asks the device
+  for its bitrate and changes it only if it differs; the device stores it permanently.
+- **A dead link is noticed in 1.5 s.** The protocol has no heartbeat: a device quiet for 500 ms
+  is asked for its bitrate, and dropped if it is still quiet 1 s later (`Disconnected`, reason
+  `Timeout`). What was not yet sent is dropped with the connection, so nothing reaches the bus
+  late; the link is back within a quarter of a second of the device answering again.
+- **Bus errors** come through `ErrorStatusReceived` (bus-off, overflows in the device), not
+  `StatusReceived`: there are no error counters and no dropped counts.
+- **One host per device?** Whether a device takes a second TCP connection (a task controller
+  and a terminal at once) is the device's business; the protocol says nothing on it.
+- Works wherever TCP does, iOS included (`NSLocalNetworkUsageDescription` in `Info.plist`).
+
 ### An adapter on this device: `SlcanLink`
 
 A CAN adapter plugged into the tablet or PC itself, speaking **slcan** (the Lawicel ASCII

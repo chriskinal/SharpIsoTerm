@@ -21,6 +21,7 @@
     <Compile Include="../AuxiliaryTest.cs" />
     <Compile Include="../AowLinkTest.cs" />
     <Compile Include="../SlcanLinkTest.cs" />
+    <Compile Include="../ProemionLinkTest.cs" />
     <Compile Include="../AowLinkBrowserTest.cs" />
     <Compile Include="../IsoShimSpike.cs" />
     <Compile Include="../IsoShimBench.cs" />

@@ -460,4 +460,14 @@ public static class VirtualTerminalLink
         link.Connected += _ => stack.LinkUp();
         link.Disconnected += (_, _) => stack.LinkDown();
     }
+
+    /// <summary>Wires the terminals to a Byte Command Protocol gateway (a Proemion CANlink), as
+    /// for an AOW link gateway: frames both ways, and the link's state. The terminals' frames go
+    /// out through the options: <c>Send = link.Send</c>.</summary>
+    public static void Attach(this VirtualTerminalStack stack, ProemionLink link)
+    {
+        link.FrameReceived += (channel, id, data, extended, _) => stack.Receive(id, data, extended, channel);
+        link.Connected += _ => stack.LinkUp();
+        link.Disconnected += (_, _) => stack.LinkDown();
+    }
 }

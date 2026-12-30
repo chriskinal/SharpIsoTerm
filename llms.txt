@@ -28,8 +28,10 @@ Rules an integration must keep:
 - Keep pictures from the `Image` event for the life of the terminal; screens refer to them by id.
 - Don't give it a store that refuses to save: implements told "not stored" disconnect. The
   default store keeps pools in memory; `FilePoolStore` keeps them on disk.
-- The bus: `AowLink` (a gateway over TCP) or `SlcanLink` (an slcan adapter on this device's serial
-  port or, on Android, USB; not iOS), both wired with `stack.Attach(link)` and `Send = link.Send`.
+- The bus: `AowLink` (an AOW link gateway over TCP), `ProemionLink` (a gateway that speaks
+  Proemion's Byte Command Protocol over TCP, port 30000: a CANlink) or `SlcanLink` (an slcan
+  adapter on this device's serial port or, on Android, USB; not iOS), all wired with
+  `stack.Attach(link)` and `Send = link.Send`.
   `AowLinkBrowser` finds gateways on the network (DNS-SD `_aowlink._tcp`) for the operator to pick
   by name.
 - Auxiliary control (joystick inputs assigned to implement functions) is off unless
