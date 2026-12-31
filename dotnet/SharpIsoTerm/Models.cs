@@ -53,6 +53,21 @@ public sealed class VirtualTerminalOptions
     /// only in a host that shows them (<see cref="VirtualTerminal.AuxiliaryChanged"/>) and lets the
     /// operator undo them. Only the terminal with function instance 0 makes assignments.</summary>
     public bool AuxiliaryControl { get; init; }
+    /// <summary>The operator's language, as ISO 639-1: two lower case letters ("en"). With the
+    /// formats and units below, the terminals report it to every implement in the Language Command
+    /// when they have claimed their address and when asked. Implements choose their texts and units
+    /// by it, and some show nothing until they have it. Give the app's own.</summary>
+    public string? Language { get; init; }
+    /// <summary>The country, as ISO 3166-1 alpha-2: two capitals, such as "GB" (none).</summary>
+    public string? Country { get; init; }
+    /// <summary>The units implements show their values in (metric).</summary>
+    public UnitSystem Units { get; init; }
+    /// <summary>A decimal comma, 1,5, instead of a point (false).</summary>
+    public bool DecimalComma { get; init; }
+    /// <summary>A 12 hour clock, with am and pm, instead of 24 hours (false).</summary>
+    public bool TwelveHourClock { get; init; }
+    /// <summary>The order of a date's parts (day, month, year).</summary>
+    public DateFormat DateFormat { get; init; }
     /// <summary>How often the stack runs, at most this many milliseconds apart (5). Frames that
     /// arrive wake it at once.</summary>
     public int StepMilliseconds { get; init; }
@@ -61,6 +76,13 @@ public sealed class VirtualTerminalOptions
     public Action<int, string>? Log { get; init; }
     public int LogLevel { get; init; } = 2;
 }
+
+/// <summary>The units an implement is told to use. Imperial and US differ in volume (imperial or
+/// US gallons) and mass (long or short tons).</summary>
+public enum UnitSystem { Metric = 0, Imperial = 1, US = 2 }
+
+/// <summary>The order of a date's parts, as an implement is told to show them.</summary>
+public enum DateFormat { DayMonthYear = 0, DayYearMonth = 1, MonthYearDay = 2, MonthDayYear = 3, YearMonthDay = 4, YearDayMonth = 5 }
 
 /// <summary>A key or button: pressed, still held (about every 200 ms), released, or aborted (the
 /// press ended without a release). A press is always followed by a release or an abort.</summary>

@@ -124,8 +124,31 @@ All have defaults; most hosts set only `Send` and `Store`.
 | `Version` | 5 | VT version reported, 3 to 6. |
 | `SmallFonts`, `LargeFonts` | 0xFF, 0xFF | Font sizes reported as supported. |
 | `PacketsPerCts` | 255 | Frames per clear-to-send in a transfer. 255 makes uploads several times faster over a network link; keep it. |
+| `Language`, `Country` | "en", none | The operator's language (ISO 639-1, two lower case letters) and country (ISO 3166-1, two capitals). Give the app's own: see below. |
+| `Units`, `DecimalComma`, `TwelveHourClock`, `DateFormat` | metric, point, 24 h, day first | The units and formats implements show their values in. |
 | `StepMilliseconds` | 5 | Longest gap between runs of the stack. A frame arriving wakes it at once. |
 | `Log`, `LogLevel` | none, 2 | The stack's log, 0 debug to 4 critical, from `LogLevel` up. Called from the stack's thread and from a pool's parsing thread. |
+
+### Language and units
+
+A terminal tells the implements the operator's language, units and formats (the Language Command,
+PGN 65039): to everyone when it has claimed its address, and to any that asks. Implements pick
+their texts and units by it, and some wait for it: an Amazone sprayer sent its full pool only once
+the terminal reported a language, and a Deutz-Fahr tractor asked for it every second
+([issue #12](https://github.com/chriskinal/SharpIsoTerm/issues/12)). So it is always sent, as
+English and metric unless the options say otherwise:
+
+```csharp
+var stack = new VirtualTerminalStack(new VirtualTerminalOptions
+{
+    Send = link.Send,
+    Language = "de", Country = "DE",
+    Units = UnitSystem.Metric, DecimalComma = true,
+});
+```
+
+The settings are fixed when the stack starts: to change them, stop it and start another, and the
+implements connect again.
 
 ### Several terminals
 
@@ -521,16 +544,18 @@ errors.
 ## Limits
 
 - One stack per process, up to four terminals, on one bus (channel 0).
-- **Not drawn yet** (shown as labelled boxes): graphics contexts, scaled graphics, VT 6 window
-  masks and key groups. Fonts are approximations of the standard's fixed cells.
-- **Not read yet**: animations, colour palettes, external objects (definition, reference NAME,
-  pointer) and manufacturers' own object types. A pool with even one of them is refused whole
+- **Not drawn yet** (shown as labelled boxes): graphics contexts, scaled graphics, animations,
+  external object pointers, VT 6 window masks and key groups. Fonts are approximations of the
+  standard's fixed cells.
+- **Not read yet**: colour palettes and manufacturers' own object types. A pool with even one of
+  them is refused whole
   (`PoolRejected`, with the object's id): the implement uploads to the end and never opens. The
   terminal leaves them out when an implement asks what it supports (Get Supported Objects), but
   not every implement asks.
 - **Auxiliary control** has no learn mode yet (operate an input to choose it): the operator picks it
-  from the list. It waits for upstream's
-  [#1048](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1048). Older AUX-O (type 1)
+  from the list. Upstream has it since
+  [#1048](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/pull/1048); the library does not
+  offer it yet. Older AUX-O (type 1)
   functions and inputs are not listed.
 - A mask an implement locks while it changes it (Lock/Unlock Mask) is not held still: the changes
   show as they come.

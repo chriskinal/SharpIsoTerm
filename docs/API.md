@@ -95,7 +95,7 @@ All on the stack's thread, each for this terminal only.
 | `Action<int> AddressClaimed` | The terminal has this address. |
 | `Action<int, int> PoolLoaded` | An implement's pool is up: its address, the number of objects. |
 | `Action<int, int> PoolRejected` | An implement's pool was refused, or deleted later because a mask showed an object it doesn't have: its address, the object at fault (65535 if none is known). |
-| `Action<int, int> ImplementLost` | An implement went away: its address, the reason (0 no maintenance message for 3 s, 1 it started over). |
+| `Action<int, int> ImplementLost` | An implement went away: its address, the reason (0 no maintenance message for 3 s, 1 it started over, 2 a version 6 implement left a key or input message unanswered). |
 
 ## VirtualTerminalOptions
 
@@ -120,6 +120,12 @@ The terminal settings are each terminal's.
 | `SmallFonts`, `LargeFonts` | `byte` | 0xFF | Supported font bitfields (Get Text Font Data). |
 | `PacketsPerCts` | `byte` | 255 | Frames per clear-to-send and per DPO, received and sent; one for the bus. |
 | `AuxiliaryControl` | `bool` | false | Auxiliary control (AUX-N). On, the terminal also applies the assignments each implement prefers: only for a host that shows them and lets the operator undo them. |
+| `Language` | `string?` | "en" | The operator's language, ISO 639-1: two lower case letters. With the five below it is the Language Command (PGN 65039), which each terminal sends to everyone when it has claimed its address and to whoever asks. Implements choose their texts and units by it. |
+| `Country` | `string?` | none | ISO 3166-1 alpha-2: two capitals, such as "GB". |
+| `Units` | `UnitSystem` | `Metric` | `Metric`, `Imperial` or `US`: distance, area, volume, mass, temperature, pressure and force together. Imperial and US differ in volume and mass. |
+| `DecimalComma` | `bool` | false | 1,5 instead of 1.5. |
+| `TwelveHourClock` | `bool` | false | am and pm instead of 24 hours. |
+| `DateFormat` | `DateFormat` | `DayMonthYear` | The order of a date's parts. |
 | `StepMilliseconds` | `int` | 5 | Longest gap between steps; an arriving frame or call wakes the stack at once. |
 | `Log` | `Action<int, string>?` | none | The stack's log: level (0 debug .. 4 critical), text. From the stack's thread and a pool's parsing thread. |
 | `LogLevel` | `int` | 2 | Lowest level passed to `Log`. |
@@ -134,6 +140,8 @@ The terminal settings are each terminal's.
 | `record AudioSignal(ulong Name, int Activations, int FrequencyHz, int OnMilliseconds, int OffMilliseconds)` | `Activations` 0: stop the signal sounding. |
 | `record VtImage(uint Id, int Width, int Height, byte[] Rgba)` | 4 bytes a pixel, rows top first. |
 | `enum KeyState`, `enum InputResult` | Above. |
+| `enum UnitSystem { Metric, Imperial, US }` | The units implements are told to use. |
+| `enum DateFormat { DayMonthYear, DayYearMonth, MonthYearDay, MonthDayYear, YearMonthDay, YearDayMonth }` | |
 | `record struct AuxiliaryId(ulong Name, ushort ObjectId)` | An auxiliary function or input: its implement's NAME and its object id there. Two implements can use the same id. |
 | `record AuxiliaryFunction(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Restricted, bool Single, bool Ready, AuxiliaryState State, AuxiliaryId? Input, AuxiliaryId? Wanted)` | `Input`: the input its implement confirmed. `Wanted`: the one asked for, while `State` is `Assigning` or after it `Failed`. The rest as in [`aux`](#aux-auxevent). |
 | `record AuxiliaryInput(AuxiliaryId Id, string? Label, AuxiliaryKind Kind, bool Critical, bool Single, bool Ready)` | |
@@ -434,8 +442,8 @@ Numbers arrive formatted (scale, offset, decimals, exponential, leading zeros, b
 truncation). The reference painter is `painter/vtpaint.js`: `VtImages`, `vtPaintMask`,
 `vtPaintKey`, `vtPaintItems`, `vtHit`.
 
-Not drawn yet, so shown as `box`: graphics contexts, scaled graphics, VT 6 window masks and key
-groups. A pool with an animation, a colour palette, an external object or a manufacturer's own
+Not drawn yet, so shown as `box`: graphics contexts, scaled graphics, animations, external object
+pointers, VT 6 window masks and key groups. A pool with a colour palette or a manufacturer's own
 object type is refused whole (`PoolRejected`): upstream's parser doesn't read them.
 
 ## The C interface
@@ -443,7 +451,7 @@ object type is refused whole (`PoolRejected`): upstream's parser doesn't read th
 `native/isoshim.h`, for hosts not in .NET (the C# package is built on it; `SharpIsoTerm.Interop.IsoShim`
 declares it for P/Invoke, callbacks as `[UnmanagedCallersOnly]` function pointers, as iOS AOT
 requires). Library `isoshim` (`libisoshim.dylib`, `.so`, `isoshim.dll`; on iOS the static
-`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 7.
+`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 8.
 
 **Threading.** The stack runs on the thread that calls `isoshim_step` and nowhere else. Every
 function except `isoshim_receive` and `isoshim_set_log`, and every callback except the log, belongs
@@ -458,7 +466,7 @@ address everyone.
 
 | Function | |
 |---|---|
-| `int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *)` | `count` terminals. 0 started; -1 bad arguments (`count` outside 1 to 4, two with the same NAME); -2 already running. Zero config fields take the defaults above, except `function_instance` (as given: give each terminal its own) and `preferred_address` (0x26 plus the position); `packets_per_cts` is the first terminal's, for the bus. |
+| `int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *)` | `count` terminals. 0 started; -1 bad arguments (`count` outside 1 to 4, two with the same NAME, a `language` or `country` that is not two letters, `units` or `date_format` outside its enum); -2 already running. The language fields are as the options above: `language` and `country` two characters each, not terminated; `units` an `isoshim_units`; `decimal_comma` and `time_12h` 0 or 1; `date_format` an `isoshim_date_format`. Zero config fields take the defaults above, except `function_instance` (as given: give each terminal its own) and `preferred_address` (0x26 plus the position); `packets_per_cts` is the first terminal's, for the bus. |
 | `void isoshim_step(void)` | Queued frames in, timers, frames out, the screens that changed. |
 | `void isoshim_stop(void)` | Safe at any point, including mid-parse; `isoshim_vt_start` may follow. |
 | `void isoshim_receive(int32_t channel, uint32_t id, const uint8_t *data, int32_t len, int32_t extended)` | Any thread. The terminals are channel 0. |

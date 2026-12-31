@@ -58,6 +58,14 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
         int count = options.Count == 0 ? 1 : options.Count;
         if (count < 1 || count > MaxTerminals)
             throw new ArgumentException($"Count is 1 to {MaxTerminals}", nameof(options));
+        static bool Code(string? code, char first) =>
+            string.IsNullOrEmpty(code) || (code.Length == 2 && code.All(c => c >= first && c <= first + 25));
+        if (!Code(options.Language, 'a'))
+            throw new ArgumentException("Language is two lower case letters (ISO 639-1), such as \"en\"", nameof(options));
+        if (!Code(options.Country, 'A'))
+            throw new ArgumentException("Country is two capital letters (ISO 3166-1), such as \"GB\"", nameof(options));
+        if (!Enum.IsDefined(options.Units) || !Enum.IsDefined(options.DateFormat))
+            throw new ArgumentException("Units or DateFormat is not one of its values", nameof(options));
         store = options.Store ?? new MemoryPoolStore();
         terminals = Enumerable.Range(0, count).Select(i => new VirtualTerminal(this, i)).ToArray();
     }
@@ -114,6 +122,8 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
 
     public void Dispose() => Stop();
 
+    static byte Letter(string? code, int at) => string.IsNullOrEmpty(code) ? (byte)0 : (byte)code[at];
+
     void Run(TaskCompletionSource<int> started)
     {
         var configs = new Config[terminals.Length];
@@ -127,6 +137,10 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
                 VirtualKeys = options.VirtualKeys, NavigationKeys = options.NavigationKeys, Version = options.Version,
                 SmallFonts = options.SmallFonts, LargeFonts = options.LargeFonts, PacketsPerCts = options.PacketsPerCts,
                 Auxiliary = (byte)(options.AuxiliaryControl ? 1 : 0),
+                Language0 = Letter(options.Language, 0), Language1 = Letter(options.Language, 1),
+                Country0 = Letter(options.Country, 0), Country1 = Letter(options.Country, 1),
+                Units = (byte)options.Units, DecimalComma = (byte)(options.DecimalComma ? 1 : 0),
+                Time12h = (byte)(options.TwelveHourClock ? 1 : 0), DateFormat = (byte)options.DateFormat,
             };
         var host = new Host
         {
