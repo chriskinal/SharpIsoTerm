@@ -174,6 +174,7 @@ public static unsafe class IsoShimSpike
         ok &= AuxiliaryTest.Run(log);
         ok &= AowLinkTest.Run(log);
         ok &= SlcanLinkTest.Run(log);
+        ok &= ProemionLinkTest.Run(log);
 #if !IOS && !__IOS__
         ok &= AowLinkBrowserTest.Run(log);
 #endif

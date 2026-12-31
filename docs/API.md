@@ -6,7 +6,7 @@ use them together is in [GUIDE.md](GUIDE.md).
 
 Contents: [VirtualTerminalStack](#virtualterminalstack) · [VirtualTerminal](#virtualterminal) ·
 [Options](#virtualterminaloptions) · [Types](#types) · [Pool stores](#pool-stores) ·
-[AowLink](#aowlink) · [SlcanLink](#slcanlink) · [Messages](#messages) · [The draw list](#the-draw-list) ·
+[AowLink](#aowlink) · [ProemionLink](#proemionlink) · [SlcanLink](#slcanlink) · [Messages](#messages) · [The draw list](#the-draw-list) ·
 [The C interface](#the-c-interface) · [Design](#design)
 
 All types are in namespace `SharpIsoTerm`; the raw interface is `SharpIsoTerm.Interop.IsoShim`.
@@ -201,6 +201,37 @@ the link's own thread.
 `static void VirtualTerminalLink.Attach(this VirtualTerminalStack stack, AowLink link)`: frames from
 the link to `Receive`, `Connected` to `LinkUp`, `Disconnected` to `LinkDown`. The terminals' frames
 go out by the options: `Send = link.Send`.
+
+## ProemionLink
+
+`public sealed class ProemionLink : IDisposable`. A gateway that speaks Proemion's Byte Command
+Protocol over TCP: a CANlink Wi-Fi device, or anything built to that protocol. Its events come on
+the link's own thread.
+
+| Member | |
+|---|---|
+| `ProemionLink(string host, int port = 30000, int bitrate = 250000)` | An IP address or host name. Bitrates: 10, 20, 50, 100, 125, 250, 500, 800 kbit/s, 1 Mbit/s (`ArgumentException` otherwise). |
+| `void Start()` | Connects on its own thread, and again whenever the link goes: every 250 ms, each attempt given 1 s. On connecting it asks the device's ID (`0x40`) and bitrate (`0x56`), and sets the bitrate (`0x57`) only if it differs: the device stores it for good. |
+| `void Stop()` | Closes the link, ends the thread. |
+| `void Send(int channel, uint id, ReadOnlySpan<byte> data, bool extended)` | As `AowLink.Send`: any thread, returns at once, dropped and counted while down. Channel 0 is the device's first bus; 1 to 127 go in the protocol's extended format. |
+| `bool IsConnected`, `int Bitrate`, `long FramesDropped` | |
+| `const int DefaultPort` | 30000. |
+
+| Event | |
+|---|---|
+| `LinkFrameHandler FrameReceived` | The device's channel (0 unless it has more buses); `timeUs` is this link's receive time (a device's own timestamp is read past). Data frames only: remote frames, transmit feedback and replies are not frames. |
+| `Action<string> Connected` | Up and at the bitrate: `host:port`, and the device's ID string if it gave one. |
+| `Action<LinkCloseReason, string> Disconnected` | `Timeout` (nothing heard for 1.5 s), `Lost` (the connection went) or `ShuttingDown`. |
+| `Action<LinkCloseReason, string> ConnectFailed` | A try that ended before the link came up; raised when the reason changes, not on every retry. `Timeout`: no answer, or the bitrate not confirmed; `ProtocolError`: the device kept another bitrate. |
+| `Action<ProemionErrors, int> ErrorStatusReceived` | On connecting and whenever the device's error status changes: the flags, and the CAN controller's last error (0 none, 1 stuff, 2 form, 3 not acknowledged, 4 and 5 bit, 6 CRC). |
+| `Action<Exception> HandlerFailed` | |
+
+`[Flags] enum ProemionErrors { None, ReceiveOverflow, TransmitTimeout, ErrorCounterOverflow, BusOff, HostSyntax, HostFormat, HostTransmitOverflow }`.
+
+`static void VirtualTerminalLink.Attach(this VirtualTerminalStack stack, ProemionLink link)`: as for
+`AowLink`. The protocol has no heartbeat, so the link makes one: a device not heard from for
+500 ms is asked for its bitrate, and one still quiet 1 s later is taken as gone; the connection is
+closed with what was unsent dropped, and made again.
 
 ## SlcanLink
 
