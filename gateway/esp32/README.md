@@ -65,6 +65,14 @@ The settings are changed on the serial port only.
 | `restart` | |
 | `?`, `r <addr> <reg>`, `s` | An I2C register bridge on GPIO21/22 (`i2c-bridge 1`, a byte in hex or `e`, a bus scan), for isobus-implement-sim's `aux_input --joystick-serial` or `--joystick-tcp`: a joystick module on the same board. No part of the gateway. Several commands may be sent in one write; the answers come in order |
 
+## The Byte Command Protocol port
+
+Port 30000 serves the same bus as a Proemion CANlink would, for AOG-TaskController
+(`--can_adapter=proemion --can_channel=192.168.23.1`) and others
+([gateway/README.md](../README.md#the-byte-command-protocol-port)). Two clients at once, beside
+the AOW link's. The bitrate is 250 kbit/s and is not changed from there. **Compiled, not yet
+flashed or run** (2026-12-30).
+
 ## Differences from aow-linkd
 
 - One channel, `CAN`. A frame's `time` is when it was read from the driver's queue, not when it
@@ -72,4 +80,6 @@ The settings are changed on the serial port only.
 - `rxDropped` is the driver's missed-frame count (its queue of 128 full).
 - Bus-off is recovered by itself; STATUS says bus-off until the controller is back.
 - A client more than 32 kB behind is dropped (aow-linkd: 1 MB), about a second of a full bus.
-- Up to six connections at once: a terminal, four monitors, and one more to be told busy.
+- Up to five connections at once (lwIP has ten sockets, and the listeners and the bridge take
+  five): three on the AOW link (a terminal, a monitor, and one more to be told busy; it was a
+  terminal and four monitors before the second port) and two on the Byte Command Protocol.

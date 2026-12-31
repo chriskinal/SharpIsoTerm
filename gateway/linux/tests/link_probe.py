@@ -5,14 +5,16 @@
 """The AOW link gateway on virtual CAN: starts aow-linkd on vcan1 and checks the parts that need a
 real interface: frames both ways (ids, flags, data, kernel timestamps), the bus drained when a
 control client connects, STATUS following the interface down and up, an interface that is
-missing at start found when it appears, and its --status reports (JSON, here to 127.0.0.1:18891).
+missing at start found when it appears, its --status reports (JSON, here to 127.0.0.1:18891), and
+a Byte Command Protocol client beside the terminal (port 13000): its questions answered, frames
+both ways, and each of the two hearing what the other sends.
 The protocol itself is checked by bench/aowlink_check.py: give its path as a second argument to
 run it here too. MIT.
 
     sudo modprobe vcan; sudo ip link add vcan1 type vcan; sudo ip link set vcan1 up
     sudo python3 gateway/linux/tests/link_probe.py build/aow-linkd [bench/aowlink_check.py]
 
-Needs root for "ip link" (the down and up, and the missing interface). Uses port 12323.
+Needs root for "ip link" (the down and up, and the missing interface). Uses ports 12323 and 13000.
 """
 import json
 import os
@@ -23,6 +25,7 @@ import sys
 import time
 
 PORT = 12323
+PROEMION_PORT = 13000
 STATUS_PORT = 18891
 CAN_EFF = 0x80000000
 HELLO, FRAME, HEARTBEAT, STATUS, CLOSE = 1, 2, 3, 4, 5
@@ -77,6 +80,47 @@ class Client:
         self.s.close()
 
 
+def pdu(command, data=b""):
+    """A Byte Command Protocol PDU: SOF, length, command, data, XOR checksum, EOF."""
+    body = bytes((0x43, 1 + len(data), command)) + data
+    x = 0
+    for b in body:
+        x ^= b
+    return body + bytes((x, 0x0D))
+
+
+def pdus(sock):
+    """The PDUs waiting on the socket, as (command, data); None for one that is damaged."""
+    buf, out = b"", []
+    sock.settimeout(0.05)
+    try:
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    except socket.timeout:
+        pass
+    while len(buf) >= 5 and len(buf) >= buf[1] + 4:
+        one, buf = buf[:buf[1] + 4], buf[buf[1] + 4:]
+        x = 0
+        for b in one[:-2]:
+            x ^= b
+        out.append((one[2], one[3:-2]) if one[0] == 0x43 and one[-1] == 0x0D and one[-2] == x else None)
+    return out + ([None] if buf else [])
+
+
+def from_bus(bus, count):
+    got = []
+    try:
+        while len(got) < count:
+            cid, ln, data = struct.unpack("=IB3x8s", bus.recv(16))
+            got.append((cid, data[:ln]))
+    except socket.timeout:
+        pass
+    return got
+
+
 def frames(ms):
     return [struct.unpack("<BBII", b[:10]) + (b[10:],) for t, b in ms if t == FRAME]
 
@@ -99,7 +143,8 @@ def reports(sock, seconds):
                                        "listen": j["listen"], "port": j["port"], "connections": j["connections"],
                                        "toClient": c.get("toClient", 0), "toBus": c.get("toBus", 0),
                                        "client": c.get("name", ""), "address": c.get("address", ""),
-                                       "channels": len(j["channels"])}))
+                                       "channels": len(j["channels"]), "proemionPort": j["proemionPort"],
+                                       "proemionClients": j["proemionClients"]}))
     return out
 
 
@@ -119,7 +164,8 @@ def main():
     status = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     status.bind(("127.0.0.1", STATUS_PORT))
     ip("del", "vcan7")  # missing at start
-    proc = subprocess.Popen([daemon, "--can", "vcan1,vcan7", "--port", str(PORT), "--status", f"127.0.0.1:{STATUS_PORT}"],
+    proc = subprocess.Popen([daemon, "--can", "vcan1,vcan7", "--port", str(PORT), "--proemion-port", str(PROEMION_PORT),
+                             "--status", f"127.0.0.1:{STATUS_PORT}"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(0.3)
     try:
@@ -167,6 +213,45 @@ def main():
         c.messages(1.2)  # the link kept alive meanwhile; the reports wait in the socket
         rs = reports(status, 0.05)
         check("the report counts them", rs and rs[-1][1]["toClient"] == 2 and rs[-1][1]["toBus"] == 2, [r for _, r in rs])
+
+        # A Byte Command Protocol client beside the terminal.
+        reports(status, 0.01)
+        p = socket.create_connection(("127.0.0.1", PROEMION_PORT), timeout=2)
+        p.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        p.sendall(pdu(0x40) + pdu(0x56) + pdu(0x42) + pdu(0x47))
+        c.messages(0.2)
+        ps = pdus(p)
+        # Unasked, first: what is wrong now. The second channel (vcan7) is down, said in the
+        # extended format: 0xD0, channel 1, error status, the bus-off flag.
+        check("Byte Command Protocol: told that vcan7 is down", ps[:1] == [(0xD0, b"\x01\x42\x08\x00")], ps)
+        ps = ps[1:]
+        check("device ID, bitrate (vcan has none: 0xFF), error status, and a command not served refused",
+              len(ps) == 4 and None not in ps and ps[0][0] == 0x40 and b"vcan1" in ps[0][1] and ps[1] == (0x56, b"\xff")
+              and ps[2] == (0x42, b"\0\0") and ps[3] == (0x48, b""), ps)
+        rs = reports(status, 0.05)
+        check("the report counts its clients", rs and rs[-1][1]["proemionClients"] == 1 and rs[-1][1]["proemionPort"] == PROEMION_PORT,
+              [r for _, r in rs])
+        bus.send(struct.pack("=IB3x8s", 0x18EF2680 | CAN_EFF, 3, b"\x01\x02\x03".ljust(8, b"\0")))
+        bus.send(struct.pack("=IB3x8s", 0x123, 1, b"\xAA".ljust(8, b"\0")))
+        fs = frames(c.messages(0.2))
+        ps = pdus(p)
+        check("frames from the bus to both", len(fs) == 2 and ps == [(0x02, b"\x18\xEF\x26\x80\x01\x02\x03"), (0x00, b"\x01\x23\xAA")], (fs, ps))
+        p.sendall(pdu(0x02, struct.pack(">I", 0x18EEFF80) + b"\x05\x06") + pdu(0x00, b"\x07\x89"))
+        got = from_bus(bus, 2)
+        check("its frames reach the bus", got == [(0x18EEFF80 | CAN_EFF, b"\x05\x06"), (0x789, b"")], got)
+        fs = frames(c.messages(0.2))
+        check("and the terminal hears them", [(f[1], f[2], f[4]) for f in fs] == [(1, 0x18EEFF80, b"\x05\x06"), (0, 0x789, b"")], fs)
+        check("but not their sender", pdus(p) == [])
+        c.send_frame(0x18EEFF26, b"\x09")
+        got = from_bus(bus, 1)
+        c.messages(0.2)
+        ps = pdus(p)
+        check("the terminal's frame reaches the bus and the Byte Command Protocol client",
+              got == [(0x18EEFF26 | CAN_EFF, b"\x09")] and ps == [(0x02, b"\x18\xEE\xFF\x26\x09")], (got, ps))
+        p.close()
+        c.messages(0.2)
+        rs = reports(status, 0.05)
+        check("a report when it goes", rs and rs[-1][1]["proemionClients"] == 0, [r for _, r in rs])
 
         # The interface down and up: STATUS follows within about a second.
         ip("set", "vcan1", "down")

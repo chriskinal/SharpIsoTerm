@@ -232,8 +232,10 @@ link.Start();
   late; the link is back within a quarter of a second of the device answering again.
 - **Bus errors** come through `ErrorStatusReceived` (bus-off, overflows in the device), not
   `StatusReceived`: there are no error counters and no dropped counts.
-- **One host per device?** Whether a device takes a second TCP connection (a task controller
-  and a terminal at once) is the device's business; the protocol says nothing on it.
+- **One host per device?** Whether a Proemion device takes a second TCP connection (a task
+  controller and a terminal at once) is the device's business; the protocol says nothing on it.
+  The gateways in this repo (`aow-linkd`, the ESP32) serve this protocol on port 30000 to
+  several clients at once, each hearing the others.
 - Works wherever TCP does, iOS included (`NSLocalNetworkUsageDescription` in `Info.plist`).
 
 ### An adapter on this device: `SlcanLink`
