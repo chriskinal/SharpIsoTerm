@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "isobus/isobus/can_hardware_abstraction.hpp"
@@ -175,10 +176,10 @@ public:
 	}
 	std::vector<std::uint8_t> get_supported_objects() const override {
 		// What upstream's pool parser reads: one object of any other type and it refuses the whole
-		// pool. Not yet external objects (41 to 43), animations (44) and colour palettes (45).
+		// pool. Not yet colour palettes (45).
 		std::vector<std::uint8_t> types;
 		for (int i = 0; i <= 48; ++i)
-			if (i < 41 || i > 45) types.push_back(static_cast<std::uint8_t>(i));
+			if (i != 45) types.push_back(static_cast<std::uint8_t>(i));
 		return types;
 	}
 
@@ -1065,7 +1066,7 @@ bool send_can_message_frame_to_hardware(const CANMessageFrame &frame) {
 
 extern "C" {
 
-int32_t isoshim_version(void) { return 7; }
+int32_t isoshim_version(void) { return 8; }
 
 int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *host) {
 	if (!configs || count < 1 || count > ISOSHIM_MAX_TERMINALS || !host || !host->send || !host->event || !host->message) return -1;
@@ -1089,6 +1090,14 @@ int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const 
 		orDefault<std::uint8_t>(c.packets_per_cts, 255);
 		const auto name = makeName(isobus::NAME::Function::VirtualTerminal, c.identity, c.manufacturer, c.function_instance);
 		if (!names.insert(name.get_full_name()).second) return -1; // two terminals with one NAME
+		if (c.language[0] == 0 && c.language[1] == 0) {
+			c.language[0] = 'e';
+			c.language[1] = 'n';
+		}
+		const auto letters = [](const char *code, char first) { return code[0] >= first && code[0] <= first + 25 && code[1] >= first && code[1] <= first + 25; };
+		const bool noCountry = c.country[0] == 0 && c.country[1] == 0;
+		if (!letters(c.language, 'a') || !(noCountry || letters(c.country, 'A'))) return -1;
+		if (c.units > ISOSHIM_US || c.date_format > ISOSHIM_YYYYDDMM || c.decimal_comma > 1 || c.time_12h > 1) return -1;
 	}
 	g_host = *host;
 
@@ -1108,6 +1117,27 @@ int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const 
 		  makeName(isobus::NAME::Function::VirtualTerminal, c.identity, c.manufacturer, c.function_instance), 0, c.preferred_address);
 		server.terminal.reset(new Terminal(server.cf, i, c));
 		server.terminal->initialize();
+		// The Language Command: upstream's server has the interface but leaves starting it, and
+		// what it says, to the application. Without it every request for PGN 65039 is refused, and
+		// an implement that waits for the terminal's language shows nothing (issue #12).
+		using Language = isobus::LanguageCommandInterface;
+		auto &language = server.terminal->get_language_command_interface();
+		const bool metric = c.units == ISOSHIM_METRIC;
+		language.set_language_code(std::string(c.language, 2));
+		if (c.country[0] != 0) language.set_country_code(std::string(c.country, 2));
+		language.set_commanded_decimal_symbol(c.decimal_comma ? Language::DecimalSymbols::Comma : Language::DecimalSymbols::Point);
+		language.set_commanded_time_format(c.time_12h ? Language::TimeFormats::TwelveHourAmPm : Language::TimeFormats::TwentyFourHour);
+		language.set_commanded_date_format(static_cast<Language::DateFormats>(c.date_format));
+		language.set_commanded_distance_units(metric ? Language::DistanceUnits::Metric : Language::DistanceUnits::ImperialUS);
+		language.set_commanded_area_units(metric ? Language::AreaUnits::Metric : Language::AreaUnits::ImperialUS);
+		language.set_commanded_volume_units(static_cast<Language::VolumeUnits>(c.units));
+		language.set_commanded_mass_units(static_cast<Language::MassUnits>(c.units));
+		language.set_commanded_temperature_units(metric ? Language::TemperatureUnits::Metric : Language::TemperatureUnits::ImperialUS);
+		language.set_commanded_pressure_units(metric ? Language::PressureUnits::Metric : Language::PressureUnits::ImperialUS);
+		language.set_commanded_force_units(metric ? Language::ForceUnits::Metric : Language::ForceUnits::ImperialUS);
+		language.set_commanded_generic_units(static_cast<Language::UnitSystem>(c.units));
+		language.set_send_on_address_claim(true);
+		language.initialize();
 		server.terminal->listen();
 		g_servers.push_back(std::move(server));
 	}

@@ -135,10 +135,11 @@ and that every callback came on the stepping thread. The sixth uploads `testpool
 checking what the implement hears, what is refused and what the screen shows. The seventh uploads
 `testpools/drawing.iop` and checks the alarms message as its alarm mask comes and goes, and that
 the implement's audio and volume commands reach the host. The eighth adds one object to
-the inputs pool: a graphics context loads; an animation, which the parser doesn't read, has the pool
-refused, naming it, and is not among the types the terminal says it supports. The ninth starts two terminals with an
+the inputs pool: a graphics context and an animation load; a colour palette, which the parser doesn't
+read, has the pool refused, naming it, and is not among the types the terminal says it supports. The ninth starts two terminals with an
 implement each: each terminal has its own address and only its own implement, both screens are
-up at once and both take input, and Identify VT reaches both. The tenth drives the C# classes,
+up at once and both take input, Identify VT reaches both, and each tells the bus its own language
+and units (the Language Command) when it has its address and when asked. The tenth drives the C# classes,
 `VirtualTerminalStack` and `VirtualTerminal`, as a host would: two sessions with one store (the
 second loads the pool the first stored), input results, a call from inside a handler, stop from
 either thread, every event on the stack's one thread, events reaching the right one of two

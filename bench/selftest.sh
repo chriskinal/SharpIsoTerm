@@ -22,7 +22,7 @@ for t in ${@:-ios android}; do
       docker run --rm --platform linux/$P -v "$REPO:/src:ro" mcr.microsoft.com/dotnet/sdk:10.0 bash -c '
         mkdir -p /w && cd /src && tar cf - --exclude=bin --exclude=obj dotnet testpools/*.iop | tar xf - -C /w
         for d in /src/native/build-linux-*; do mkdir -p /w/native/${d##*/}; cp $d/libisoshim.so /w/native/${d##*/}/; done
-        cd /w/dotnet/console && dotnet run -c Release' 2>&1 | grep -E "$F| error |Unhandled"
+        cd /w/dotnet/console && dotnet run -c Release -p:DesktopOnly=true' 2>&1 | grep -E "$F| error |Unhandled"
     done
   elif [ $t = windows ]; then
     echo "=== Windows x64 (${WIN_VM:?set WIN_VM, the Parallels VM name, in bench/devices.env})"

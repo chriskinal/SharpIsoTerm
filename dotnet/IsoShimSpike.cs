@@ -40,6 +40,8 @@ public static unsafe class IsoShimSpike
     static readonly Dictionary<int, int> serverAddresses = new(), clientAddresses = new();
     static readonly List<(int Terminal, uint Id)> imageOwners = new();
     static int nacksFrom0;
+    // Each Language Command (PGN 65039) a terminal sent: its address and the 8 bytes.
+    static readonly List<(int Source, string Hex)> languages = new();
     // Stored pool versions, by NAME and label, as a host would keep them on disk.
     static readonly Dictionary<(ulong Name, string Label), List<byte>> store = new();
     static int saves, loads;
@@ -56,6 +58,7 @@ public static unsafe class IsoShimSpike
         {
             Interlocked.Increment(ref framesFrom0);
             if (((id >> 8) & 0x3FF00) == 0xE800 && len > 0 && data[0] == 1) nacksFrom0++; // Acknowledgement, negative
+            if (((id >> 8) & 0x3FFFF) == 0xFE0F) languages.Add(((int)(id & 0xFF), Convert.ToHexString(new ReadOnlySpan<byte>(data, len))));
         }
         else { Interlocked.Increment(ref framesFrom1); Interlocked.Add(ref bytesFrom1, len); }
         OffThread();
@@ -461,8 +464,8 @@ public static unsafe class IsoShimSpike
     }
 
     /// <summary>Object types (issue #10) on testpools/inputs.iop with one object added: a graphics
-    /// context loads; an animation, which upstream's parser doesn't read, has the pool refused,
-    /// naming the object, and the implement listed as failed. What the terminal says it supports
+    /// context and an animation load; a colour palette, which upstream's parser doesn't read, has
+    /// the pool refused, naming the object, and the implement listed as failed. What the terminal says it supports
     /// matches.</summary>
     static bool RunObjectTypes(Action<string> log)
     {
@@ -482,7 +485,9 @@ public static unsafe class IsoShimSpike
         // An animation: 100 x 50, refresh 100 ms, value 0, enabled, first 0, last 0, default 0,
         // options 0, no children, no macros.
         byte[] animation = { 0x60, 0xEA, 44, 100, 0, 50, 0, 100, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
-        foreach (var (what, added, loads) in new[] { ("a graphics context", graphics, true), ("an animation", animation, false) })
+        // A colour palette: no options, no entries.
+        byte[] palette = { 0x60, 0xEA, 45, 0, 0, 0 };
+        foreach (var (what, added, loads) in new[] { ("a graphics context", graphics, true), ("an animation", animation, true), ("a colour palette", palette, false) })
         {
             mask = poolBad = poolObjects = -1;
             workingSets = null;
@@ -516,8 +521,8 @@ public static unsafe class IsoShimSpike
                 Check($"{what}: the pool loads and its mask is shown", StepUntil(() => mask == 1000 || poolBad >= 0, 15000) && poolBad < 0);
                 Check("Get Supported Objects: answered", TestSend(0xC5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) == 1
                     && StepUntil(() => heard.Any(h => h.Contains("\"supportedObjects\""))));
-                Check("with graphics contexts (36), and none of the types the parser refuses (41 to 45)",
-                    heard.Any(h => h.Contains(",35,36,37,38,39,40,46,47,48]")));
+                Check("with graphics contexts (36) and animations (44), and not the type the parser refuses (45)",
+                    heard.Any(h => h.Contains(",35,36,37,38,39,40,41,42,43,44,46,47,48]")));
             }
             else
             {
@@ -547,6 +552,7 @@ public static unsafe class IsoShimSpike
         imageOwners.Clear();
         store.Clear();
         nacksFrom0 = 0;
+        languages.Clear();
         int failures = 0;
         void Check(string what, bool pass)
         {
@@ -559,6 +565,11 @@ public static unsafe class IsoShimSpike
             Save = &OnSave, Load = &OnLoad, List = &OnList, Remove = &OnRemove,
         };
         var configs = new Config[5];
+        // The second terminal's language: German, Germany, US units, a decimal comma, a 12 hour
+        // clock, year first. The first takes the defaults.
+        configs[1].Language0 = (byte)'d'; configs[1].Language1 = (byte)'e';
+        configs[1].Country0 = (byte)'D'; configs[1].Country1 = (byte)'E';
+        configs[1].Units = 2; configs[1].DecimalComma = 1; configs[1].Time12h = 1; configs[1].DateFormat = 4;
         Host* hostAt = &host;
         int Start(int count)
         {
@@ -566,6 +577,12 @@ public static unsafe class IsoShimSpike
         }
         Check("two terminals with one NAME: refused", Start(2) == -1);
         Check("none, or five: refused", Start(0) == -1 && Start(5) == -1);
+        configs[0].Language0 = (byte)'E';
+        Check("a language that is not two lower case letters: refused", Start(1) == -1);
+        configs[0].Language0 = 0;
+        configs[0].Units = 3;
+        Check("units that are none of the three: refused", Start(1) == -1);
+        configs[0].Units = 0;
         configs[1].FunctionInstance = 1;
         int rc = Start(2);
         Check("two terminals, function instances 0 and 1: started", rc == 0);
@@ -603,6 +620,12 @@ public static unsafe class IsoShimSpike
         serverAddresses.TryGetValue(0, out int vt0);
         serverAddresses.TryGetValue(1, out int vt1);
         Check($"addresses 0x{vt0:X2} and 0x{vt1:X2} (0x26 and 0x27)", vt0 == 0x26 && vt1 == 0x27);
+        // Language Command: "en", point and 24 h, day first, metric, no country; and "de", comma
+        // and 12 h, year first, US units (imperial where there is no US), "DE".
+        string said0 = string.Join(" ", languages.Where(l => l.Source == vt0).Select(l => l.Hex));
+        string said1 = string.Join(" ", languages.Where(l => l.Source == vt1).Select(l => l.Hex));
+        Check($"the first told everyone its language when it had its address: {said0}", said0 == "656E40000000FFFF");
+        Check($"the second its own: {said1}", said1 == "64651004" + "5A56" + "4445");
         if (both)
         {
             clientAddresses.TryGetValue(0, out int ia);
@@ -635,8 +658,14 @@ public static unsafe class IsoShimSpike
             var ids0 = imageOwners.Where(o => o.Terminal == 0).Select(o => o.Id).ToHashSet();
             var ids1 = imageOwners.Where(o => o.Terminal == 1).Select(o => o.Id).ToHashSet();
             Check($"picture ids not shared between terminals ({ids0.Count} and {ids1.Count})", !ids0.Overlaps(ids1));
+            // Request for PGN 65039 from the first's implement to the second terminal.
+            byte[] request = { 0x0F, 0xFE, 0x00 };
+            fixed (byte* p = request) isoshim_receive(0, 0x18EA0000 | (uint)(vt1 << 8) | (uint)ia, p, request.Length, 1);
+            Check("asked for its language, the second answers, and only it",
+                StepUntil(() => languages.Count(l => l.Source == vt1) == 2) && languages.Last().Hex == "646510045A564445"
+                && languages.Count(l => l.Source == vt0) == 1);
             StepUntil(() => false, 300);
-            Check($"no terminal refused the other's implement (NACKs: {nacksFrom0})", nacksFrom0 == 0);
+            Check($"no terminal refused the other's implement or a request (NACKs: {nacksFrom0})", nacksFrom0 == 0);
         }
         isoshim_stop();
         log($"every callback on the stepping thread: {(callbackOffThread ? "no" : "yes")}");

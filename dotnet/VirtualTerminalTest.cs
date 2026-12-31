@@ -146,6 +146,11 @@ public static class VirtualTerminalTest
             try { _ = new VirtualTerminalStack(new VirtualTerminalOptions { Send = (_, _, _, _) => { }, Count = 5 }); }
             catch (ArgumentException) { tooMany = true; }
             Check("five terminals: refused", tooMany);
+            int badLanguage = 0;
+            foreach (var (language, country) in new (string, string?)[] { ("EN", null), ("eng", null), ("en", "gb"), ("en", "GBR") })
+                try { _ = new VirtualTerminalStack(new VirtualTerminalOptions { Send = (_, _, _, _) => { }, Language = language, Country = country }); }
+                catch (ArgumentException) { badLanguage++; }
+            Check("a language or a country that is not two letters in its case: refused", badLanguage == 4);
             var stack = new VirtualTerminalStack(new VirtualTerminalOptions
             {
                 Count = 2,

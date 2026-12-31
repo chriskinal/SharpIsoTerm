@@ -39,6 +39,10 @@ Rules an integration must keep:
   only turn it on in a host that shows `AuxiliaryChanged` and can call `UnassignAuxiliaryAsync`. Name
   functions and inputs by `AuxiliaryId` (NAME and object id), never by object id alone. Show
   `Input` (confirmed), not `Wanted`; a refused change leaves the function with no input.
+- Set `Language` (ISO 639-1, "en" by default), `Country`, `Units`, `DecimalComma`,
+  `TwelveHourClock` and `DateFormat` in the options from the app's own settings: the terminals
+  report them to the implements (Language Command), which choose their texts and units by them.
+  They are fixed for the life of the stack.
 - Subscribe to `HandlerFailed`: exceptions in handlers and stores go there, not to the caller.
 
 Minimal host:

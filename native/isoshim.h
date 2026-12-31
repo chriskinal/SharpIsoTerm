@@ -38,7 +38,7 @@ enum isoshim_event {
 	ISOSHIM_POOL_BAD = 4,       // a: faulty object id, b: the implement's address
 	ISOSHIM_MASK = 5,           // a: the active implement's active data or alarm mask, b: its address
 	ISOSHIM_PARSE_START = 7,    // a pool has arrived and is being parsed, b: the implement's address
-	ISOSHIM_WS_SHUTDOWN = 8,    // an implement went away, a: reason (0 maintenance timeout, 1 re-initiated), b: its address
+	ISOSHIM_WS_SHUTDOWN = 8,    // an implement went away, a: reason (0 maintenance timeout, 1 re-initiated, 2 a version 6 implement left a key or input message unanswered), b: its address
 	ISOSHIM_ACTIVE = 9,         // a: the address of the implement now shown (-1: none)
 };
 // From isoshim_step, on the caller's thread; terminal: the one it concerns.
@@ -93,14 +93,38 @@ typedef struct isoshim_vt_config {
 	uint8_t large_fonts;      // 0xFF
 	uint8_t packets_per_cts;  // frames per clear-to-send and per DPO, received and sent: 255 (the first terminal's, for all)
 	uint8_t auxiliary;        // 1: auxiliary control (AUX-N), see isoshim_aux_assign: 0, off
+	// The operator's language, formats and units, which the terminal reports to every implement
+	// in the Language Command (PGN 65039) when it has claimed its address and when asked.
+	// Implements choose their texts and units by it, and some show nothing until they have it.
+	char language[2];         // ISO 639-1, two lower case letters, not terminated: "en"
+	char country[2];          // ISO 3166-1 alpha-2, two capitals, not terminated: none
+	uint8_t units;            // an isoshim_units: metric
+	uint8_t decimal_comma;    // 1: 1,5 instead of 1.5
+	uint8_t time_12h;         // 1: am and pm instead of 24 h
+	uint8_t date_format;      // an isoshim_date_format: day, month, year
 	uint8_t reserved[2];
 } isoshim_vt_config;
 
+enum isoshim_units {
+	ISOSHIM_METRIC = 0,
+	ISOSHIM_IMPERIAL = 1, // imperial gallons and long tons
+	ISOSHIM_US = 2,       // US gallons and short tons; otherwise as imperial
+};
+enum isoshim_date_format {
+	ISOSHIM_DDMMYYYY = 0,
+	ISOSHIM_DDYYYYMM = 1,
+	ISOSHIM_MMYYYYDD = 2,
+	ISOSHIM_MMDDYYYY = 3,
+	ISOSHIM_YYYYMMDD = 4,
+	ISOSHIM_YYYYDDMM = 5,
+};
+
 #define ISOSHIM_MAX_TERMINALS 4
 
-ISOSHIM_API int32_t isoshim_version(void); // 7
+ISOSHIM_API int32_t isoshim_version(void); // 8
 // count terminals, configs[0] .. configs[count - 1]. 0: started. -1: bad arguments (count outside 1
-// to ISOSHIM_MAX_TERMINALS, two with the same NAME), -2: already running.
+// to ISOSHIM_MAX_TERMINALS, two with the same NAME, a language or country that is not two letters,
+// units or a date format not in its enum), -2: already running.
 ISOSHIM_API int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *host);
 // Self-test only: upstream's VT client on channel 1 with this pool, connecting to this terminal (a
 // partner filter on its function instance); after isoshim_vt_start. Returns which implement it is

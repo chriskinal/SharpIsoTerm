@@ -41,7 +41,8 @@ public static unsafe class IsoShim
         public uint Identity;
         public ushort Manufacturer, MaskWidth, MaskHeight;
         public byte FunctionInstance, PreferredAddress, KeyWidth, KeyHeight, PhysicalKeys, VirtualKeys, NavigationKeys,
-                    Version, SmallFonts, LargeFonts, PacketsPerCts, Auxiliary, Reserved0, Reserved1;
+                    Version, SmallFonts, LargeFonts, PacketsPerCts, Auxiliary,
+                    Language0, Language1, Country0, Country1, Units, DecimalComma, Time12h, DateFormat, Reserved0, Reserved1;
     }
 
     [DllImport(Lib)] public static extern int isoshim_version();
