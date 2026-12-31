@@ -250,6 +250,9 @@ public static class ProemionLinkTest
         try
         {
             link.Start();
+            // Windows takes about 2 s to refuse a loopback port nothing listens on, so the first
+            // try ends at the link's own 1 s limit there: wait for it, then for a few more tries.
+            await Until(() => failed.Count > 0, 3000);
             await Task.Delay(700);
             Check($"no device: the link stays down and says why, once (\"{failed.FirstOrDefault()}\")", !link.IsConnected && failed.Count == 1);
             device.Start();
