@@ -95,10 +95,17 @@ public sealed unsafe class VirtualTerminal
     // ---- the operator ----
 
     /// <summary>A soft key (Key object) of the shown implement. True: sent.</summary>
-    public Task<bool> SoftKeyAsync(ushort objectId, KeyState state) => InvokeAsync(() => Stack.Key(Index, false, objectId, state));
+    public Task<bool> SoftKeyAsync(ushort objectId, KeyState state) => InvokeAsync(() => Stack.Key(Index, KeyKind.SoftKey, objectId, state));
 
     /// <summary>A button on the shown mask. True: sent.</summary>
-    public Task<bool> ButtonAsync(ushort objectId, KeyState state) => InvokeAsync(() => Stack.Key(Index, true, objectId, state));
+    public Task<bool> ButtonAsync(ushort objectId, KeyState state) => InvokeAsync(() => Stack.Key(Index, KeyKind.Button, objectId, state));
+
+    /// <summary>The terminal's own ACK key, for the alarm mask on the screen. Show one whenever a
+    /// screen's kind is "alarm": many alarm masks have no soft key of their own to close them with.
+    /// Press and release it as a soft key; the release goes to the alarm that was pressed, also when
+    /// the implement has left it by then. True: sent; false for a press with no alarm mask
+    /// shown.</summary>
+    public Task<bool> AcknowledgeAlarmAsync(KeyState state) => InvokeAsync(() => Stack.Key(Index, KeyKind.AlarmAck, 0xFFFF, state));
 
     /// <summary>Shows this implement (one connected to this terminal), by its NAME. True: it is
     /// now the one shown.</summary>

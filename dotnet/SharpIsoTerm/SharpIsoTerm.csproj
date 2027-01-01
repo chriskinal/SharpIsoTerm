@@ -44,6 +44,10 @@
     <None Include="$(Native)build-windows/isoshim.dll" Condition="Exists('$(Native)build-windows/isoshim.dll')" Pack="true" PackagePath="runtimes/win-x64/native/" Visible="false" />
     <None Include="$(Native)build-ios/libisoshim-all.a" Condition="Exists('$(Native)build-ios/libisoshim-all.a')" Pack="true" PackagePath="runtimes/ios-arm64/native/" Visible="false" />
     <None Include="$(Native)build-ios-simulator/libisoshim-all.a" Condition="Exists('$(Native)build-ios-simulator/libisoshim-all.a')" Pack="true" PackagePath="runtimes/iossimulator/native/" Visible="false" />
+    <!-- Android's libraries are in the .aar. NuGet counts Android as a kind of Linux, so without a
+         group of its own an app would take linux-arm64's or linux-x64's, which Android can't load, in
+         place of the .aar's (issue #16). "_._" is NuGet's name for an empty group. -->
+    <None Include="_._" Pack="true" PackagePath="runtimes/android-arm64/native/;runtimes/android-arm/native/;runtimes/android-x64/native/;runtimes/android-x86/native/" Visible="false" />
     <None Include="SharpIsoTerm.targets" Pack="true" PackagePath="buildTransitive/" />
     <None Include="$(MSBuildThisFileDirectory)../../THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" Visible="false" />
   </ItemGroup>

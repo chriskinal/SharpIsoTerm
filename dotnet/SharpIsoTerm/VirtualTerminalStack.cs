@@ -45,8 +45,8 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
     // On the stack's thread: keys and buttons pressed and not released, by terminal, with when each
     // is next sent as still held; and those owed an abort when a gateway link comes back (held
     // when it went, or pressed while it was down).
-    readonly Dictionary<(int Terminal, bool Button, ushort Id), long> held = new();
-    readonly HashSet<(int Terminal, bool Button, ushort Id)> owed = new();
+    readonly Dictionary<(int Terminal, KeyKind Kind, ushort Id), long> held = new();
+    readonly HashSet<(int Terminal, KeyKind Kind, ushort Id)> owed = new();
     /// <summary>How often a key or button still down is sent as held (ISO 11783-6: about every 200 ms).</summary>
     public const int HeldRepeatMilliseconds = 200;
     bool linkDown;
@@ -82,7 +82,8 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
     // ---- life ----
 
     /// <summary>Starts the terminals on the stack's own thread. Throws if another stack is running
-    /// in this process, or if the native library refuses the options.</summary>
+    /// in this process, if the native library refuses the options, or (DllNotFoundException)
+    /// if it can't be loaded.</summary>
     public void Start()
     {
         lock (Gate)
@@ -99,7 +100,9 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
         var t = new Thread(() => Run(started)) { IsBackground = true, Name = "VirtualTerminal" };
         thread = t;
         t.Start();
-        int rc = started.Task.GetAwaiter().GetResult();
+        int rc;
+        try { rc = started.Task.GetAwaiter().GetResult(); }
+        catch { t.Join(); throw; }
         if (rc != 0)
         {
             t.Join();
@@ -147,9 +150,19 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
             Send = &OnSend, Event = &OnEvent, Message = &OnMessage, Image = &OnImage,
             Save = &OnSave, Load = &OnLoad, List = &OnList, Remove = &OnRemove,
         };
-        if (options.Log != null) isoshim_set_log(&OnLog, options.LogLevel);
         int rc;
-        fixed (Config* p = configs) rc = isoshim_vt_start(p, configs.Length, &host);
+        try
+        {
+            // The first native calls: a library that is missing, or isn't this platform's, shows here.
+            if (options.Log != null) isoshim_set_log(&OnLog, options.LogLevel);
+            fixed (Config* p = configs) rc = isoshim_vt_start(p, configs.Length, &host);
+        }
+        catch (Exception e)
+        {
+            Ended();
+            started.SetException(e); // thrown by Start; uncaught here it would end the process
+            return;
+        }
         if (rc != 0)
         {
             isoshim_set_log(null, 0);
@@ -196,10 +209,17 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
 
     // ---- keys (VirtualTerminal calls these on the stack's thread) ----
 
-    internal bool Key(int terminal, bool button, ushort id, KeyState state)
+    static bool SendKey(int terminal, KeyKind kind, ushort id, KeyState state) => 1 == kind switch
     {
-        bool sent = (button ? isoshim_button(terminal, id, (int)state) : isoshim_soft_key(terminal, id, (int)state)) == 1;
-        var key = (terminal, button, id);
+        KeyKind.Button => isoshim_button(terminal, id, (int)state),
+        KeyKind.AlarmAck => isoshim_alarm_ack(terminal, (int)state),
+        _ => isoshim_soft_key(terminal, id, (int)state),
+    };
+
+    internal bool Key(int terminal, KeyKind kind, ushort id, KeyState state)
+    {
+        bool sent = SendKey(terminal, kind, id, state);
+        var key = (terminal, kind, id);
         if (state is KeyState.Pressed or KeyState.Held)
         {
             if (sent) held[key] = Environment.TickCount64 + HeldRepeatMilliseconds;
@@ -218,9 +238,7 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
         long now = Environment.TickCount64;
         foreach (var key in held.Where(k => k.Value <= now).Select(k => k.Key).ToList())
         {
-            var (terminal, button, id) = key;
-            int state = (int)KeyState.Held;
-            if ((button ? isoshim_button(terminal, id, state) : isoshim_soft_key(terminal, id, state)) == 1)
+            if (SendKey(key.Terminal, key.Kind, key.Id, KeyState.Held))
                 held[key] = now + HeldRepeatMilliseconds;
             else
                 held.Remove(key);
@@ -251,11 +269,10 @@ public sealed unsafe class VirtualTerminalStack : IDisposable
         _ = InvokeAsync(() =>
         {
             linkDown = false;
-            foreach (var (terminal, button, id) in owed)
+            foreach (var key in owed)
             {
-                if (button) isoshim_button(terminal, id, (int)KeyState.Aborted);
-                else isoshim_soft_key(terminal, id, (int)KeyState.Aborted);
-                held.Remove((terminal, button, id));
+                SendKey(key.Terminal, key.Kind, key.Id, KeyState.Aborted);
+                held.Remove(key);
             }
             owed.Clear();
             // Each terminal's address claim again, and every implement's: claims sent while the

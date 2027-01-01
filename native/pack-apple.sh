@@ -71,7 +71,7 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
   grep -q "jni/$abi/libisoshim.so" "$W/aar.txt" || { echo "missing in the .aar: $abi" >&2; exit 1; }
 done
 
-echo "--- apps on the package alone: one run here, one linked for the iOS simulator"
+echo "--- apps on the package alone: one run here, one linked for the iOS simulator, Android ones with its library"
 mkdir -p "$W/mac" "$W/sim"
 for d in mac sim; do
   printf '<configuration><packageSources><add key="pack" value="%s" /></packageSources></configuration>\n' "$W/out" > "$W/$d/nuget.config"
@@ -84,6 +84,7 @@ echo "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$common<TargetFramework>
 echo 'return SharpIsoTerm.Interop.IsoShim.isoshim_version();' > "$W/sim/Program.cs"
 (run app-mac dotnet run --project "$W/mac/app.csproj" && grep '^isoshim ' "$W/app-mac.log") &
 (run app-sim dotnet build "$W/sim/app.csproj" && echo "iOS simulator app: linked") &
+"$REPO/native/check-android-package.sh" "$W/out" "$VERSION" &
 all
 
 mkdir -p "$OUT"

@@ -40,6 +40,8 @@ public static unsafe class IsoShimSpike
     static readonly Dictionary<int, int> serverAddresses = new(), clientAddresses = new();
     static readonly List<(int Terminal, uint Id)> imageOwners = new();
     static int nacksFrom0;
+    // Each Soft Key Activation (VT to ECU, function 0) a terminal sent: its 8 bytes.
+    static readonly List<string> softKeys = new();
     // Each Language Command (PGN 65039) a terminal sent: its address and the 8 bytes.
     static readonly List<(int Source, string Hex)> languages = new();
     // Stored pool versions, by NAME and label, as a host would keep them on disk.
@@ -58,6 +60,7 @@ public static unsafe class IsoShimSpike
         {
             Interlocked.Increment(ref framesFrom0);
             if (((id >> 8) & 0x3FF00) == 0xE800 && len > 0 && data[0] == 1) nacksFrom0++; // Acknowledgement, negative
+            if (((id >> 8) & 0x3FF00) == 0xE600 && len == 8 && data[0] == 0) softKeys.Add(Convert.ToHexString(new ReadOnlySpan<byte>(data, len)));
             if (((id >> 8) & 0x3FFFF) == 0xFE0F) languages.Add(((int)(id & 0xFF), Convert.ToHexString(new ReadOnlySpan<byte>(data, len))));
         }
         else { Interlocked.Increment(ref framesFrom1); Interlocked.Add(ref bytesFrom1, len); }
@@ -164,6 +167,9 @@ public static unsafe class IsoShimSpike
     public static bool RunAll(Action<string> log)
     {
         bool ok = StoreOrder(log);
+#if !IOS && !__IOS__ && !ANDROID
+        ok &= VirtualTerminalTest.NoLibrary(log); // before anything else loads the library
+#endif
         ok &= Run(log, 16);
         ok &= Run(log, 255);
         ok &= Run(log, 255, stopWhenParsing: true);
@@ -445,11 +451,20 @@ public static unsafe class IsoShimSpike
         if (ready)
         {
             Check("alarms: none", StepUntil(() => alarms.LastOrDefault() == none));
+            softKeys.Clear();
+            Check("ACK with a data mask shown: 0, pressed or released", isoshim_alarm_ack(0, Pressed) == 0 && isoshim_alarm_ack(0, Released) == 0);
             Check("the implement shows alarm mask 2000: 1", isoshim_test_show(0, 2000) == 1);
             Check("alarms: 2000, high priority", StepUntil(() => alarms.LastOrDefault()?.Contains("\"mask\":2000,\"priority\":0,") == true));
             Check("its acoustic signal 1, as in the pool", alarms.LastOrDefault()?.Contains("\"signal\":1}") == true);
             Check("the screen is the alarm mask", StepUntil(() => screens.Any(x => x.Contains("\"mask\":2000,\"kind\":\"alarm\""))));
+            // ACK (issue #17): key number 0, no object (FFFF), the alarm mask 2000 (D007) as parent.
+            Check("ACK pressed and held on the alarm mask: 1", isoshim_alarm_ack(0, Pressed) == 1 && isoshim_alarm_ack(0, Held) == 1);
             Check("back to data mask 1000: alarms none", isoshim_test_show(0, 1000) == 1 && StepUntil(() => alarms.LastOrDefault() == none));
+            Check("the alarm gone: ACK held 0, its release 1, a second release 0",
+                isoshim_alarm_ack(0, Held) == 0 && isoshim_alarm_ack(0, Released) == 1 && isoshim_alarm_ack(0, Released) == 0);
+            StepUntil(() => softKeys.Count >= 3);
+            Check($"sent, all to alarm mask 2000: {string.Join(" ", softKeys)}",
+                softKeys.SequenceEqual(new[] { "0001FFFFD00700FF", "0002FFFFD00700FF", "0000FFFFD00700FF" }));
             Check("Control Audio Signal 3 x 1000 Hz, 200 ms on, 100 ms off",
                 TestSend(0xA3, 3, 0xE8, 0x03, 0xC8, 0x00, 0x64, 0x00) == 1 &&
                 StepUntil(() => audio.Any(a => a.Contains("\"type\":\"audio\"") && a.EndsWith("\"activations\":3,\"frequency\":1000,\"on\":200,\"off\":100}"))));
