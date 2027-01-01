@@ -121,7 +121,7 @@ enum isoshim_date_format {
 
 #define ISOSHIM_MAX_TERMINALS 4
 
-ISOSHIM_API int32_t isoshim_version(void); // 8
+ISOSHIM_API int32_t isoshim_version(void); // 9
 // count terminals, configs[0] .. configs[count - 1]. 0: started. -1: bad arguments (count outside 1
 // to ISOSHIM_MAX_TERMINALS, two with the same NAME, a language or country that is not two letters,
 // units or a date format not in its enum), -2: already running.
@@ -162,6 +162,10 @@ enum isoshim_key_state {
 // 1: sent (or queued to send at the next step).
 ISOSHIM_API int32_t isoshim_soft_key(int32_t terminal, uint16_t objectId, int32_t state);
 ISOSHIM_API int32_t isoshim_button(int32_t terminal, uint16_t objectId, int32_t state);
+// The terminal's own ACK key, for the alarm mask it shows: many alarm masks have no soft key to
+// close them with. Pressed: 0 if no alarm mask is shown. Released or aborted: to the alarm mask the
+// press went to, also when the implement has left it since. Held: 0 once it has.
+ISOSHIM_API int32_t isoshim_alarm_ack(int32_t terminal, int32_t state);
 // Which implement the terminal shows, by its NAME (one connected to that terminal). 1: it is now active.
 ISOSHIM_API int32_t isoshim_activate(int32_t terminal, uint64_t name);
 

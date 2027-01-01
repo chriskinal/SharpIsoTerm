@@ -66,6 +66,7 @@ public static unsafe class IsoShim
     [DllImport(Lib)] public static extern void isoshim_stop();
     [DllImport(Lib)] public static extern void isoshim_reply(byte* data, int len);
     [DllImport(Lib)] public static extern int isoshim_soft_key(int terminal, ushort objectId, int state);
+    [DllImport(Lib)] public static extern int isoshim_alarm_ack(int terminal, int state);
     [DllImport(Lib)] public static extern int isoshim_button(int terminal, ushort objectId, int state);
     [DllImport(Lib)] public static extern int isoshim_activate(int terminal, ulong name);
     [DllImport(Lib)] public static extern int isoshim_select(int terminal, ushort objectId, int open);

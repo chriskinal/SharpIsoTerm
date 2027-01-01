@@ -206,6 +206,8 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -q "jni/$abi/libisoshim.so" aar.txt || { echo "missing in the .aar: $abi"; exit 1; }
           done
+      - name: an Android app on the package gets Android's library
+        run: native/check-android-package.sh out "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: SharpIsoTerm-${{ env.VERSION }}

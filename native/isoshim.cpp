@@ -447,6 +447,30 @@ public:
 		return true;
 	}
 
+	// The terminal's own ACK key, for an alarm mask whose pool gives it no key: a Soft Key
+	// Activation with key number 0, no object, and the alarm mask as its parent. The press goes to
+	// the alarm mask shown, and its end to the same mask of the same implement, also when that has
+	// left the mask since: most leave it on the press.
+	bool acknowledgeAlarm(std::int32_t state) {
+		if (state == ISOSHIM_PRESSED) {
+			const auto ws = activeWorkingSet;
+			if (!workingSetObject(ws)) return false;
+			const auto mask = find(ws, activeWorkingSetDataMaskObjectID);
+			if (!mask || mask->get_object_type() != isobus::VirtualTerminalObjectType::AlarmMask) return false;
+			ackWs_ = ws;
+			ackMask_ = mask->get_id();
+		}
+		const auto ws = ackWs_.lock();
+		if (!ws || std::find(managedWorkingSetList.begin(), managedWorkingSetList.end(), ws) == managedWorkingSetList.end()) return false;
+		if (state == ISOSHIM_HELD && (ws != activeWorkingSet || ackMask_ != activeWorkingSetDataMaskObjectID)) return false;
+		const auto activation = static_cast<KeyActivationCode>(state);
+		const auto client = ws->get_control_function();
+		const std::uint16_t parent = ackMask_;
+		post([=] { return send_soft_key_activation_message(activation, isobus::NULL_OBJECT_ID, parent, 0, client); });
+		if (state == ISOSHIM_RELEASED || state == ISOSHIM_ABORTED) ackWs_.reset();
+		return true;
+	}
+
 private:
 	void message(const std::string &json) const { ::message(index_, json); }
 
@@ -902,6 +926,8 @@ private:
 	std::string auxState_, lastAux_;
 	std::size_t auxCount_ = 0;
 	bool auxDirty_ = true;
+	std::weak_ptr<WorkingSet> ackWs_; // the implement whose alarm the ACK key, still down, was pressed for
+	std::uint16_t ackMask_ = isobus::NULL_OBJECT_ID;
 	std::shared_ptr<WorkingSet> openWs_;
 	std::uint16_t openId_ = isobus::NULL_OBJECT_ID;
 	isobus::EventCallbackHandle repaintHandle_, maskHandle_, keyMaskHandle_, focusHandle_, auxHandle_;
@@ -1066,7 +1092,7 @@ bool send_can_message_frame_to_hardware(const CANMessageFrame &frame) {
 
 extern "C" {
 
-int32_t isoshim_version(void) { return 8; }
+int32_t isoshim_version(void) { return 9; }
 
 int32_t isoshim_vt_start(const isoshim_vt_config *configs, int32_t count, const isoshim_host *host) {
 	if (!configs || count < 1 || count > ISOSHIM_MAX_TERMINALS || !host || !host->send || !host->event || !host->message) return -1;
@@ -1250,6 +1276,14 @@ int32_t isoshim_button(int32_t terminal, uint16_t objectId, int32_t state) {
 	const auto t = terminalAt(terminal);
 	if (!t || state < 0 || state > 3) return 0;
 	const bool sent = t->key(objectId, state, true);
+	flushTransmit();
+	return sent ? 1 : 0;
+}
+
+int32_t isoshim_alarm_ack(int32_t terminal, int32_t state) {
+	const auto t = terminalAt(terminal);
+	if (!t || state < 0 || state > 3) return 0;
+	const bool sent = t->acknowledgeAlarm(state);
 	flushTransmit();
 	return sent ? 1 : 0;
 }

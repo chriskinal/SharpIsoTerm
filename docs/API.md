@@ -23,7 +23,7 @@ Calls may come from any thread; from that thread (a handler) they run at once. O
 |---|---|
 | `VirtualTerminalStack(VirtualTerminalOptions options)` | Makes the terminals (subscribe to their events before `Start`). Throws `ArgumentException` if `options.Send` is null or `options.Count` is outside 1 to 4. |
 | `IReadOnlyList<VirtualTerminal> Terminals` | By position: the first has function instance `FunctionInstance` and address `PreferredAddress` (0x26), the next one more of each, and so on. |
-| `void Start()` | Starts the terminals on the stack's own thread; returns when they are running. Throws `InvalidOperationException` if another stack is running in this process or the native library refuses the options. A stopped stack can be started again. |
+| `void Start()` | Starts the terminals on the stack's own thread; returns when they are running. Throws `InvalidOperationException` if another stack is running in this process or the native library refuses the options, and `DllNotFoundException` if that library can't be loaded. A stopped stack can be started again. |
 | `void Stop()` | Takes the terminals off the bus and ends the thread, waiting for any pool still parsing. Calls not yet done fail. From the stack's own thread it only asks: it stops after the current step. Safe at any point; does nothing if not running. |
 | `void Dispose()` | `Stop()`. |
 | `bool IsRunning` | |
@@ -58,6 +58,7 @@ implement this terminal shows.
 |---|---|
 | `Task<bool> SoftKeyAsync(ushort objectId, KeyState state)` | A Key object in the shown soft key mask. True: sent. |
 | `Task<bool> ButtonAsync(ushort objectId, KeyState state)` | A Button object on the shown mask. True: sent. |
+| `Task<bool> AcknowledgeAlarmAsync(KeyState state)` | The terminal's own ACK key, for the alarm mask on the screen (`screen` with `kind` `alarm`). True: sent; false for a press with no alarm mask shown. The release goes to the alarm that was pressed, also when the implement has left it. |
 | `Task<bool> ActivateAsync(ulong name)` | Shows this implement (one connected to this terminal). True: it is now the one shown. |
 | `Task<bool> SelectAsync(ushort objectId, bool open)` | Gives an input field or button the focus; `open`: an editor is up for it (an `edit` message follows). True: done. |
 | `Task<bool> DeselectAsync()` | Gives nothing the focus. |
@@ -324,7 +325,8 @@ from the last one sent; always complete.
 
 - `ws` null: no implement is shown (`{"type":"screen","ws":null}`).
 - `kind`: `data` or `alarm`; null when the active mask is neither (then `items` is empty and `keys` null).
-- An alarm mask adds `priority` and `signal` (as in `alarms`).
+- An alarm mask adds `priority` and `signal` (as in `alarms`). Show an ACK key with it
+  (`AcknowledgeAlarmAsync`).
 - `keys`: null when the mask has no soft key mask. `keys.keys` in order; null keeps an empty place.
   Each key: `o` its id (for `SoftKeyAsync`), `code` its key code, `bg`, `items` in key pixels.
 
@@ -451,7 +453,7 @@ object type is refused whole (`PoolRejected`): upstream's parser doesn't read th
 `native/isoshim.h`, for hosts not in .NET (the C# package is built on it; `SharpIsoTerm.Interop.IsoShim`
 declares it for P/Invoke, callbacks as `[UnmanagedCallersOnly]` function pointers, as iOS AOT
 requires). Library `isoshim` (`libisoshim.dylib`, `.so`, `isoshim.dll`; on iOS the static
-`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 8.
+`libisoshim-all.a`, imported as `__Internal`). `isoshim_version()` is 9.
 
 **Threading.** The stack runs on the thread that calls `isoshim_step` and nowhere else. Every
 function except `isoshim_receive` and `isoshim_set_log`, and every callback except the log, belongs
@@ -473,6 +475,7 @@ address everyone.
 | `void isoshim_reply(const uint8_t *data, int32_t len)` | From inside `load` (the pool) or `list` (each label): copied. |
 | `void isoshim_set_log(isoshim_log_fn, int32_t level)` | |
 | `int32_t isoshim_soft_key(int32_t terminal, uint16_t id, int32_t state)`, `isoshim_button(...)` | 1: sent. |
+| `int32_t isoshim_alarm_ack(int32_t terminal, int32_t state)` | The terminal's own ACK key: a Soft Key Activation with key number 0, object 0xFFFF and the alarm mask as parent. 1: sent; 0: no alarm mask shown (pressed), none pressed (released, aborted), or the implement has left it (held). |
 | `int32_t isoshim_activate(int32_t terminal, uint64_t name)` | 1: now shown. |
 | `int32_t isoshim_select(int32_t terminal, uint16_t id, int32_t open)` | 0xFFFF selects nothing. 1: done. |
 | `int32_t isoshim_set_number(int32_t terminal, uint16_t id, uint32_t value)`, `isoshim_set_string(int32_t terminal, uint16_t id, const char *utf8, int32_t len)` | 1 entered, -1 invalid, 0 not an input. |

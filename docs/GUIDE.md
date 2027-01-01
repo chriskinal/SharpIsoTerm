@@ -68,7 +68,9 @@ The package includes a native library for every platform that was built when it 
 | Android 6+ (API 23) | arm64-v8a, armeabi-v7a, x86_64 | inside the package |
 
 Target `net10.0`, `net10.0-ios` or `net10.0-android`. A `DllNotFoundException` means the
-package has no library for your runtime (repack after `native/build.sh` for it).
+package has no library for your runtime (repack after `native/build.sh` for it); `Start` throws it.
+Packages up to 0.1.6 gave 64-bit Android apps the Linux library, which ended the app at `Start`:
+use 0.1.7 or later there.
 
 ## A minimal host
 
@@ -387,6 +389,7 @@ function paint() {
 |---|---|
 | `kind: "button"` | `ButtonAsync(o, Pressed)` on touch down, `Released` on touch up, `Aborted` if the touch slides off or is cancelled |
 | `kind: "input"` | `SelectAsync(o, open: true)`: the field opens and an `edit` message follows |
+| The ACK key you show with an alarm mask | `AcknowledgeAlarmAsync(Pressed)`, then `Released` or `Aborted` (see "Alarms and sound") |
 | A soft key cell `i` | `SoftKeyAsync(screen.keys.keys[i].o, Pressed)`, then `Released` or `Aborted` the same way |
 
 A `hit` also carries `sel` (has the focus), `open` (being edited) and, for latching buttons,
@@ -486,8 +489,19 @@ if (result != AuxiliaryResult.Ok) ShowWhyNot(result);   // else the event has th
 the mask, a priority (0 high, 1 medium, 2 low) and an acoustic signal (0 highest, 1 medium,
 2 lowest, 3 none). The terminal **does not switch implements** for an alarm: show it over whatever
 is open, and offer `ActivateAsync(alarm.Name)` to bring that implement up. The implement clears
-the alarm by leaving the alarm mask (usually on its own acknowledge soft key), and an updated
-list follows.
+the alarm by leaving the alarm mask, and an updated list follows.
+
+**Show an ACK key whenever an alarm mask is on the screen** (`screen` with `"kind":"alarm"`). Many
+alarm masks have no soft key of their own, and without one the operator can't close them. It's the
+terminal's key, not an object in the pool, so it has its own call; press and release it like a soft
+key:
+
+```csharp
+await vt.AcknowledgeAlarmAsync(KeyState.Pressed);     // touch down
+await vt.AcknowledgeAlarmAsync(KeyState.Released);    // touch up
+```
+
+Most implements leave the alarm on the press. The release still goes to the alarm that was pressed.
 
 `Audio` is the implement's Control Audio Signal: sound `Activations` times at `FrequencyHz`, on
 for `OnMilliseconds`, off for `OffMilliseconds`; `Activations` 0 stops a signal that is sounding.

@@ -88,6 +88,9 @@ public enum DateFormat { DayMonthYear = 0, DayYearMonth = 1, MonthYearDay = 2, M
 /// press ended without a release). A press is always followed by a release or an abort.</summary>
 public enum KeyState { Released = 0, Pressed = 1, Held = 2, Aborted = 3 }
 
+// What is pressed: an object of the pool, or the terminal's own ACK key (no object).
+internal enum KeyKind { SoftKey, Button, AlarmAck }
+
 /// <summary>What entering a value did.</summary>
 public enum InputResult
 {

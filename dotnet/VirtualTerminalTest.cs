@@ -37,6 +37,31 @@ public static class VirtualTerminalTest
         return m.ToArray();
     }
 
+#if !IOS && !__IOS__ && !ANDROID // iOS links it in; Mono loads it whatever the resolver throws
+    /// <summary>A native library that can't be loaded (issue #16): Start throws, instead of the
+    /// process ending, and it can be tried again. Only before the library's first use.</summary>
+    public static bool NoLibrary(Action<string> log)
+    {
+        bool refuse = true;
+        System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(typeof(VirtualTerminalStack).Assembly,
+            (_, _, _) => refuse ? throw new DllNotFoundException("refused by the self-test") : IntPtr.Zero);
+        var stack = new VirtualTerminalStack(new VirtualTerminalOptions { Send = (_, _, _, _) => { } });
+        int thrown = 0;
+        for (int i = 0; i < 2; i++)
+            try { stack.Start(); stack.Stop(); }
+            catch (DllNotFoundException) { thrown++; }
+        bool stopped = !stack.IsRunning;
+        refuse = false;
+        bool runs = false;
+        try { stack.Start(); runs = stack.IsRunning; }
+        catch (Exception e) { log($"  {e.GetType().Name}: {e.Message}"); }
+        stack.Stop();
+        bool pass = thrown == 2 && stopped && runs;
+        log($"{(pass ? "PASS" : "FAIL")}: no native library: Start threw {thrown} of 2 times; with it, {(runs ? "started" : "did not start")}");
+        return pass;
+    }
+#endif
+
     public static bool Run(Action<string> log) => Task.Run(() => RunAsync(log)).GetAwaiter().GetResult();
 
     static async Task<bool> RunAsync(Action<string> log)
@@ -196,6 +221,7 @@ public static class VirtualTerminalTest
             var heard = new ConcurrentQueue<(long Ms, int State)>();
             var clock = Stopwatch.StartNew();
             bool shown = false;
+            var acks = new ConcurrentQueue<int>();
             var stack = new VirtualTerminalStack(new VirtualTerminalOptions
             {
                 Send = (channel, id, data, extended) =>
@@ -209,6 +235,7 @@ public static class VirtualTerminalTest
                 if (json.StartsWith("{\"type\":\"screen\"") && json.Contains("\"o\":5000,")) shown = true;
                 if (!json.StartsWith("{\"type\":\"implement\",\"event\":\"key\"")) return;
                 using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (doc.RootElement.GetProperty("o").GetInt32() == 0xFFFF) acks.Enqueue(doc.RootElement.GetProperty("state").GetInt32());
                 if (doc.RootElement.GetProperty("o").GetInt32() == 5000)
                     heard.Enqueue((clock.ElapsedMilliseconds, doc.RootElement.GetProperty("state").GetInt32()));
             };
@@ -253,6 +280,14 @@ public static class VirtualTerminalTest
                     helds.Count is >= 3 and <= 6 && gaps.All(g => g is >= 150 and <= 400) && helds.Count > 0 && helds[0] - all[0].Ms is >= 150 and <= 400);
                 Check($"pressed first, released last, nothing after ({string.Join(" ", all.Select(h => h.State))})",
                     all.Count >= 2 && all[0].State == 1 && all[^1].State == 0 && all.Count(h => h.State == 0) == 1);
+                // The release of soft key 5000 opened the implement's alarm mask.
+                bool pressed = await vt.AcknowledgeAlarmAsync(KeyState.Pressed);
+                await Task.Delay(700);
+                bool released = await vt.AcknowledgeAlarmAsync(KeyState.Released);
+                await Task.Delay(300);
+                var ack = acks.ToList();
+                Check($"the alarm acknowledged: pressed, held, released ({string.Join(" ", ack)})",
+                    pressed && released && ack.Count is >= 3 and <= 6 && ack[0] == 1 && ack[^1] == 0 && ack.Skip(1).SkipLast(1).All(s => s == 2));
             }
             finally { stack.Stop(); }
         }

@@ -126,14 +126,16 @@ can drop.
 ## Test
 
 **Self-test** (no bus): `IsoShimSpike.RunAll` puts a terminal and an implement in one process,
-C# carrying every frame between them. Fifteen runs: an upload of upstream's VT3 example pool
+C# carrying every frame between them. First, `Start` with a
+native library that can't be loaded has to throw (on the desktop only). Then fifteen runs: an upload of upstream's VT3 example pool
 (150 kB) at 16 and at 255 frames per clear-to-send, each ending in a soft key round trip and
 storing the pool; a stop the moment the pool starts parsing; a full run after it; and one where
 the implement loads the stored pool instead of uploading. It checks that both masks were drawn
 and that every callback came on the stepping thread. The sixth uploads `testpools/inputs.iop`
 (ours, written by `testpools/inputs.py`: every kind of input field) and enters values in each,
 checking what the implement hears, what is refused and what the screen shows. The seventh uploads
-`testpools/drawing.iop` and checks the alarms message as its alarm mask comes and goes, and that
+`testpools/drawing.iop` and checks the alarms message as its alarm mask comes and goes, the frames
+the ACK key sends, and that
 the implement's audio and volume commands reach the host. The eighth adds one object to
 the inputs pool: a graphics context and an animation load; a colour palette, which the parser doesn't
 read, has the pool refused, naming it, and is not among the types the terminal says it supports. The ninth starts two terminals with an

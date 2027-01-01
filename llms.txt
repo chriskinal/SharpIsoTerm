@@ -23,6 +23,8 @@ Rules an integration must keep:
   copy it, queue it, return. `Receive` and `AowLink.Send` work from any thread.
 - Every key or button press must end in `Released` or `Aborted`. Send only the press and its end:
   the stack repeats `Held` every 200 ms while a key is down.
+- Show an ACK key while the screen's `kind` is `alarm`, wired to `AcknowledgeAlarmAsync` (pressed,
+  then released): many alarm masks have no soft key, and can't be closed without it.
 - Input numbers are raw: shown = (raw + offset) * scale. `SetNumberAsync` takes raw, within min..max.
 - Drive the field editor from `edit` messages (`"o": null` closes it), not from your own calls.
 - Keep pictures from the `Image` event for the life of the terminal; screens refer to them by id.
